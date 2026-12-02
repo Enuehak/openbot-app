@@ -98,15 +98,15 @@ void main(){
     sky += vec3(1.0, .64, .34) * rays * .55 * exp(-dSun * 1.15);
 
     density = cloudField(uv, 4);
-    float edge = smoothstep(.50, .80, density);
-    float core = smoothstep(.62, .93, density);
+    float edge = smoothstep(.60, .86, density);
+    float core = smoothstep(.70, .95, density);
 
     // lighting: near the sun = warm rim, away = cool shadowed underside
     float sunProx = exp(-distance(uv * vec2(1., 1.25), sunPos * vec2(1., 1.25)) * 2.1);
     vec3 cloudShade = mix(vec3(.055, .050, .085), vec3(.24, .15, .21), sunProx);
     vec3 cloudLit   = mix(vec3(.62, .40, .38), vec3(1.85, 1.20, .78), sunProx);
     light = sunProx;
-    vec3 cloudCol = mix(cloudShade, cloudLit, smoothstep(.35, .95, density) * (.45 + .55 * sunProx));
+    vec3 cloudCol = mix(cloudShade, cloudLit, smoothstep(.42, .96, density) * (.40 + .60 * sunProx)) * 1.15;
     cloudCol += vec3(1.0, .72, .5) * core * sunProx * .55;
 
     // far cloud bank sits lower and fades into haze
@@ -114,6 +114,10 @@ void main(){
     sky = mix(sky, cloudCol, edge * fade * .96);
     sky += vec3(1.0, .80, .60) * core * fade * .05;
   }
+
+  // sun pillar: the glow smeared straight down onto the haze
+  float pillar = exp(-abs(p.x - sunPos.x) * 9.0) * exp(-max(0., sunY - p.y) * 3.2) * .55;
+  sky += vec3(1.0, .62, .34) * pillar * smoothstep(-.10, .45, p.y);
 
   // ── light shafts from the sun ───────────────────────────
   {

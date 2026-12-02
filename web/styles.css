@@ -44,7 +44,7 @@ svg{fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-l
 .veil{position:fixed;inset:0;z-index:0;pointer-events:none;
   background:
     radial-gradient(135% 90% at 50% 0%, rgba(6,6,10,.70), rgba(6,6,10,.22) 40%, rgba(6,6,10,0) 68%),
-    linear-gradient(180deg, rgba(6,6,10,.60) 0%, rgba(6,6,10,.18) 26%, rgba(6,6,10,.06) 56%, rgba(6,6,10,.55) 100%),
+    linear-gradient(180deg, rgba(6,6,10,.60) 0%, rgba(6,6,10,.14) 26%, rgba(6,6,10,.02) 54%, rgba(6,6,10,.46) 100%),
     linear-gradient(90deg, rgba(6,6,10,.38) 0%, rgba(6,6,10,0) 20%);
   backdrop-filter:saturate(.92);}
 .bg-fallback{
