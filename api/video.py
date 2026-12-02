@@ -45,7 +45,25 @@ def configured() -> bool:
     return bool(os.getenv("HF_TOKEN", "").strip())
 
 
+LOCAL_COUNTER = Path("/tmp/openbot-video-usage.json")
+
+
 class ConfigMapCounter:
+    """Cluster ConfigMap counter with a local file fallback (pods without ConfigMap RBAC)."""
+
+    def _local_read(self, month: str) -> int:
+        try:
+            data = json.loads(LOCAL_COUNTER.read_text())
+        except Exception:  # noqa: BLE001
+            return 0
+        return int(data.get("used") or 0) if data.get("month") == month else 0
+
+    def _local_write(self, month: str, used: int) -> None:
+        try:
+            LOCAL_COUNTER.write_text(json.dumps({"month": month, "used": used}))
+        except OSError:
+            pass
+
     def _credentials(self) -> tuple[str, str]:
         try:
             token = (SA_DIR / "token").read_text().strip()
@@ -94,9 +112,9 @@ class ConfigMapCounter:
             used, _ = self._parse(data, month)
             return used
         except UsageUnknown:
-            raise
-        except Exception as exc:
-            raise UsageUnknown from exc
+            return self._local_read(month)
+        except Exception:  # noqa: BLE001
+            return self._local_read(month)
 
     async def reserve(self, month: str, cap: int) -> int:
         token, namespace = self._credentials()
@@ -132,9 +150,17 @@ class ConfigMapCounter:
         except MonthlyCap:
             raise
         except UsageUnknown:
-            raise
-        except Exception as exc:
-            raise UsageUnknown from exc
+            used = self._local_read(month)
+            if used >= cap:
+                raise MonthlyCap from None
+            self._local_write(month, used + 1)
+            return used + 1
+        except Exception:  # noqa: BLE001
+            used = self._local_read(month)
+            if used >= cap:
+                raise MonthlyCap from None
+            self._local_write(month, used + 1)
+            return used + 1
 
 
 @dataclass
