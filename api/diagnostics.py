@@ -64,7 +64,7 @@ def _cpu_quota() -> float:
     return float(os.cpu_count() or 1)
 
 
-def check_server() -> dict:
+async def check_server() -> dict:
     t0 = time.time()
     used, cap = _cgroup_mem()
     disk = shutil.disk_usage("/")
@@ -237,7 +237,7 @@ async def check_storage() -> dict:
 
 
 CHECKS = [
-    ("server", lambda: check_server()),
+    ("server", check_server),
     ("models", check_models),
     ("chat", check_chat),
     ("video", check_video),
@@ -259,7 +259,9 @@ def check_errors() -> dict:
 
 async def report(heal: bool = False) -> dict:
     t0 = time.time()
-    results = await asyncio.gather(*(fn() for _, fn in CHECKS), return_exceptions=True)
+    mixed = [fn() for _, fn in CHECKS]
+    results = await asyncio.gather(*(asyncio.sleep(0, result=m) if not asyncio.iscoroutine(m) else m for m in mixed),
+                                   return_exceptions=True)
     checks = []
     healed = []
     for (key, _), res in zip(CHECKS, results):
