@@ -290,10 +290,12 @@ def start() -> None:
     global _TASK
     if _TASK is None or _TASK.done():
         try:
-            _TASK = asyncio.get_event_loop().create_task(watchdog())
-            print("[self_heal] watchdog started", flush=True)
+            loop = asyncio.get_running_loop()
         except RuntimeError:
-            pass
+            print("[self_heal] no running loop — watchdog not started", flush=True)
+            return
+        _TASK = loop.create_task(watchdog())
+        print("[self_heal] watchdog started", flush=True)
 
 
 def status() -> dict:
