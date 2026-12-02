@@ -188,6 +188,7 @@ $('videoBtn').addEventListener('click', () => { S.mode === 'video' ? disableVide
 function setModels(list) {
   const box = $('modelList');
   if (!list.length) return;
+  S.models = list;
   box.innerHTML = '';
   list.slice(0, 40).forEach(m => {
     const on = m.id === S.model;
@@ -293,6 +294,11 @@ async function loadQuota() {
   } catch { $('quotaText').textContent = '한도 확인 불가'; }
 }
 
+function pickFallback() {
+  const list = (S.models || []).filter(m => m && m.id && m.id !== 'openrouter/free');
+  return list.find(m => /^groq\//.test(m.id)) || list.find(m => /^gemini\//.test(m.id)) || list[0] || null;
+}
+
 /* ─────────────── chat ─────────────── */
 function mdLite(text) {
   let s = ESC(text);
@@ -358,12 +364,24 @@ async function send() {
   let answer = '', sources = [];
 
   try {
-    const res = await fetch('/api/free/chat', {
+    const ask = (model) => fetch('/api/free/chat', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({model: S.model, messages: S.messages.slice(-40), level: S.level, stream: true}),
+      body: JSON.stringify({model, messages: S.messages.slice(-40), level: S.level, stream: true}),
     });
-    if (!res.ok || !res.body) throw new Error((await res.json().catch(() => ({}))).detail || res.status);
+    let res = await ask(S.model);
+    // the free auto-router can fail upstream; fall back to a concrete model once
+    if (!res.ok && res.status >= 500 && S.model === 'openrouter/free') {
+      const fb = pickFallback();
+      if (fb) {
+        const retry = await ask(fb.id);
+        if (retry.ok) { res = retry; toast(`${fb.name}(으)로 전환해 답변합니다`); }
+      }
+    }
+    if (!res.ok || !res.body) {
+      const d = await res.json().catch(() => ({}));
+      throw new Error(d.detail || String(res.status));
+    }
 
     const reader = res.body.getReader();
     const dec = new TextDecoder();
