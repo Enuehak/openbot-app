@@ -20,7 +20,7 @@ const $ = (id) => document.getElementById(id);
 const el = (tag, cls, html) => { const n = document.createElement(tag); if (cls) n.className = cls; if (html != null) n.innerHTML = html; return n; };
 const ESC = (s) => String(s).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 
-const DURATIONS = [5, 10, 15, 30, 60];
+const DURATIONS = [5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60];
 const RESOLUTIONS = [
   {id: '720p60', short: 'HD', label: '720p60'},
   {id: '1080p60', short: 'FHD', label: '1080p60'},
@@ -571,7 +571,7 @@ async function pollVideo(id, card, ctx) {
         bar.style.width = '100%'; pct.textContent = '100%';
         card.querySelectorAll('.stage-step').forEach(n => n.classList.add('on'));
         const url = j.video_url || `/api/video/${id}.mp4`;
-        renderVideoDone(card, url, {prompt, id, j});
+        renderVideoDone(card, j.download_url || url, {prompt, id, j});
         setBusy(false); return;
       }
 

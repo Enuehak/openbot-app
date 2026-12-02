@@ -623,6 +623,10 @@ body.no-webgl .bg-fallback{opacity:1}
   .conn-chip{padding:0 9px;font-size:11px}
 }
 @media (max-width:520px){
+  .opt-row{align-items:center}
+  .opt-label{padding-top:0}
+  #durChips{display:grid;grid-template-columns:repeat(6,1fr);gap:5px;flex:1}
+  #durChips .chip{justify-content:center;height:27px;padding:0 3px;font-size:11px}
   .hero-title{font-size:32px;margin-top:13px}
   .br-m{display:block}
   .quick-grid{grid-template-columns:1fr;gap:7px}
