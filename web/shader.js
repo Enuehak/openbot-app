@@ -65,10 +65,11 @@ void main(){
   vec3 low     = vec3(.95, .58, .42);
   vec3 ground  = vec3(.16, .105, .12);
 
-  float t = clamp((p.y + .62) / 1.15, 0., 1.);
-  vec3 sky = mix(low, mid, smoothstep(.0, .42, t));
-  sky = mix(sky, high, smoothstep(.30, .72, t));
-  sky = mix(sky, zenith, smoothstep(.62, 1.0, t));
+  float t = clamp((p.y + .55) / .95, 0., 1.);
+  vec3 sky = mix(low, mid, smoothstep(.02, .46, t));
+  sky = mix(sky, high, smoothstep(.42, .80, t));
+  sky = mix(sky, zenith, smoothstep(.74, 1.05, t));
+  sky *= 1.35;                       // exposure: a sunset you can read text against
 
   // sun disc + hazy bloom
   vec2 sunPos = vec2(-.10 + .05 * sin(uTime * .03), sunY);
@@ -150,8 +151,8 @@ void main(){
   }
 
   // ── grade ──────────────────────────────────────────────
-  float vig = smoothstep(1.25, .25, length(cc * vec2(1.05, 1.15)));
-  sky *= mix(.72, 1.0, vig);
+  float vig = smoothstep(1.32, .30, length(cc * vec2(1.02, 1.12)));
+  sky *= mix(.82, 1.0, vig);
 
   // gentle film grain
   float g = hash21(uv * uRes + fract(uTime) * 137.) - .5;
@@ -161,6 +162,7 @@ void main(){
   sky = mix(sky, sky * vec3(1.05, .98, .93), smoothstep(.5, 1., t));
   sky = (sky * (2.51 * sky + .03)) / (sky * (2.43 * sky + .59) + .14);
   sky = pow(max(sky, 0.), vec3(.4545));
+  sky = mix(sky, sky * vec3(1.02, 1.0, .99), .6);
 
   outColor = vec4(sky, 1.);
 }`;

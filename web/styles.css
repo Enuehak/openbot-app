@@ -344,6 +344,7 @@ body.no-webgl .bg-fallback{opacity:1}
 .lib-card span{font-size:11.8px;color:var(--faint)}
 
 /* sheets */
+.sheet[hidden],.modal[hidden],.toast[hidden]{display:none!important}
 .sheet{position:fixed;inset:0;z-index:60;display:grid;place-items:end center;background:rgba(6,6,9,.45);backdrop-filter:blur(4px);animation:fade-in .2s var(--ease-soft)}
 .sheet-inner{
   width:min(460px,calc(100% - 20px));margin-bottom:calc(10px + env(safe-area-inset-bottom,0px));
