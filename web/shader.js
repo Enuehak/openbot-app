@@ -61,47 +61,6 @@ vec3 aces(vec3 x){
   return clamp((x * (2.51 * x + .03)) / (x * (2.43 * x + .59) + .14), 0., 1.);
 }
 
-/* One puff cloud band. Returns rgb + alpha. */
-vec4 cloudBand(vec2 p, vec2 sunPos, float scale, float yShift, float seed, float thr, float gain){
-  float band = smoothstep(HORIZON - .012, HORIZON + .020, p.y + yShift) * (1. - smoothstep(HORIZON + .075, HORIZON + .150, p.y + yShift));
-  vec2 cp = vec2(p.x * 4.30, (p.y + yShift - HORIZON) * 7.6) * scale + vec2(uTime * .022, 0.) + vec2(seed, seed * 1.3);
-  float mass = fbm(cp * .58 + 4.2, 4);
-  float mask = smoothstep(.10, .38, mass);
-
-  vec2 sp = cp * 1.30;
-  vec2 ip = floor(sp), fp = fract(sp);
-  float md = 9.; vec2 best = vec2(0.);
-  for (int y = -1; y <= 1; y++){
-    for (int x = -1; x <= 1; x++){
-      vec2 g = vec2(float(x), float(y));
-      vec2 o = vec2(hash21(ip + g), hash21(ip + g + vec2(7.7, 3.1)));
-      vec2 r = g + o - fp;
-      float d = dot(r, r);
-      if (d < md){ md = d; best = r; }
-    }
-  }
-  float puff = 1. - sqrt(md);
-  float detailF = fbm(sp * 3.1 + 9.1, 3);
-  float height = puff * .54 + mass * .26 + (detailF - .5) * .38;
-
-  vec3 nrm = normalize(vec3(-best * 1.6, .90));
-  float ndl = clamp(dot(nrm, normalize(vec3(.34, .52, .78))), 0., 1.);
-  float prox = exp(-length((p - sunPos) * vec2(.95, 1.60)) * 2.35);
-
-  float body = smoothstep(.26, .86, height);
-  float topLight = smoothstep(.30, .95, ndl) * (.30 + .70 * body);
-  float edge = smoothstep(.500, .545, height) * (1. - smoothstep(.60, .78, height));
-  vec3 bodyC = mix(vec3(.011, .011, .028), vec3(.15, .065, .055), pow(prox, .9));
-  vec3 rimC  = mix(vec3(.42, .31, .38), vec3(1.65, .96, .60), pow(prox, .70));
-  vec3 cc = mix(bodyC, rimC, topLight * (.20 + .80 * prox));
-  cc += rimC * edge * prox * 1.10;
-  cc += vec3(.030, .055, .125) * (1. - ndl) * body * .50;
-
-  float a = smoothstep(thr, thr + .035, height) * band * mask * gain;
-  return vec4(cc, a);
-}
-
-
 void main(){
   vec2 uv = vUv;
   float aspect = uRes.x / max(uRes.y, 1.);
@@ -141,7 +100,7 @@ void main(){
 
   // ember band on the horizon
   float band = exp(-abs(p.y - HORIZON) * 17.0) * (.30 + .70 * exp(-abs(p.x - sunPos.x) * 1.8)) * (.55 + .45 * fbm(vec2(p.x * 2.6, 4.4), 3));
-  col += vec3(1.0, .40, .17) * band * .17;
+  col += vec3(1.0, .40, .17) * band * .18;
 
   // ── high cirrus ─────────────────────────────────────────
   {
@@ -161,13 +120,45 @@ void main(){
     col = mix(col, cc, a * .55);
   }
 
-  // ── cloud banks on the horizon (two layers, backlit) ───
-  {
-    vec4 back = cloudBand(p, sunPos, .62, .045, 7.0, .455, .95);
-    col = mix(col, back.rgb * .60, back.a * .90);
-    vec4 front = cloudBand(p, sunPos, 1.00, .000, 0.0, .470, 1.10);
-    col = mix(col, front.rgb, front.a);
-    col += vec3(1.0, .52, .24) * exp(-abs(p.y - HORIZON) * 30.) * front.a * .10;
+  // ── cloud bank on the horizon (puff cells, sunlit tops) ──
+  if (p.y > HORIZON - .03){
+    float band = smoothstep(HORIZON - .012, HORIZON + .020, p.y) * (1. - smoothstep(HORIZON + .075, HORIZON + .150, p.y));
+    vec2 cp = vec2(p.x * 4.30, (p.y - HORIZON) * 7.6) + vec2(uTime * .022, 0.);
+    float mass = fbm(cp * .58 + 4.2, 4);
+    float mask = smoothstep(.10, .38, mass);
+
+    vec2 sp = cp * 1.30 + vec2(0., uTime * .005);
+    vec2 ip = floor(sp), fp = fract(sp);
+    float md = 9.; vec2 best = vec2(0.);
+    for (int y = -1; y <= 1; y++){
+      for (int x = -1; x <= 1; x++){
+        vec2 g = vec2(float(x), float(y));
+        vec2 o = vec2(hash21(ip + g), hash21(ip + g + vec2(7.7, 3.1)));
+        vec2 r = g + o - fp;
+        float d = dot(r, r);
+        if (d < md){ md = d; best = r; }
+      }
+    }
+    float puff = 1. - sqrt(md);
+    float detailF = fbm(sp * 3.1 + 9.1, 3);
+    float height = puff * .60 + mass * .22 + (detailF - .5) * .30;
+
+    vec3 nrm = normalize(vec3(-best * 1.6, .90));
+    float ndl = clamp(dot(nrm, normalize(vec3(.34, .52, .78))), 0., 1.);
+    float prox = exp(-length((p - sunPos) * vec2(.95, 1.60)) * 2.35);
+
+    float body = smoothstep(.26, .86, height);
+    float topLight = smoothstep(.30, .95, ndl) * (.30 + .70 * body);
+    float edge = smoothstep(.500, .545, height) * (1. - smoothstep(.60, .78, height));
+    vec3 bodyC = mix(vec3(.011, .011, .028), vec3(.15, .065, .055), pow(prox, .9));
+    vec3 rimC  = mix(vec3(.42, .31, .38), vec3(1.65, .96, .60), pow(prox, .70));
+    vec3 cc = mix(bodyC, rimC, topLight * (.20 + .80 * prox));
+    cc += rimC * edge * prox * 1.10;
+    cc += vec3(.030, .055, .125) * (1. - ndl) * body * .50;
+
+    float a = smoothstep(.435, .500, height) * band * mask * 1.18;
+    col = mix(col, cc, a * .98);
+    col += vec3(1.0, .52, .24) * prox * a * .22;
   }
 
   // ── haze valley under the bank ──────────────────────────
