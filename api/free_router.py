@@ -346,7 +346,9 @@ async def models():
             raise
         items, stale = {}, True
     items = {**items, **extra}
-    alive = [m for mid, m in items.items() if pool.available(mid)]
+    # '삭제(pruned)'만 목록에서 뺀다. 쿨다운은 남겨 둔다 —
+    # 사용자가 고른 모델이나 기본값(무료 자동 선택)이 목록에서 사라지면 고를 수 없게 된다.
+    alive = [m for mid, m in items.items() if not pool.record(mid)["pruned"]]
     alive.sort(key=lambda m: (pool.rank(m["id"]), m["name"]))
     return {"models": alive, "stale": stale, "pruned": pool.pruned_list(),
             "cooling": [c["id"] for c in pool.cooling()]}
