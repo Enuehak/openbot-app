@@ -49,10 +49,11 @@ WINDOW = 80000  # characters of conversation per request; the smallest free cont
 TOOL_SENTENCE = "You have no tools, files, browser or computer in this chat; never claim to have run or opened anything."
 PAGE_TOOL_SENTENCE = ("You may say you read a page only when its content is included in this system message; otherwise, "
                       "you have no tools, files, browser or computer and must not claim to have run or opened anything.")
-IDENTITY = ("[이 대화를 처리하는 모델] {model}. 이 사이트(openbot.ink)는 무료 모델을 자동으로 골라 쓰는 라우터다. "
-            "사용자가 \"너 무슨 모델이야\", \"모델 이름이 뭐야\" 처럼 정체를 물으면 위 값을 그대로 답한다. "
-            "위 값이 \"무료 자동 선택\"이면 '무료 모델을 자동으로 고르는 라우터를 쓰고 있어서 정확한 모델 id는 (미확인)이다'라고 답한다. "
-            "절대 사람 이름이나 배우·패션 모델로 해석하지 말고, 확인하지 못한 것은 (미확인)이라고 적는다. "
+IDENTITY = ("[이 대화를 처리하는 모델] {model}"
+            "\n[모델 정체를 물었을 때의 규칙] 사용자가 \"너 무슨 모델이야\", \"모델 이름이 뭐야\", \"누가 만들었어\" 처럼 "
+            "정체를 물으면 오직 한 문장으로 \"지금 이 대화는 {model} 모델이 처리하고 있습니다.\" 라고만 답한다. "
+            "OpenAI·구글·엔비디아·메타 같은 회사 이름이나 모델 계보를 절대 지어내지 않는다. "
+            "위 값에 (미확인)이 들어 있으면 그 사실을 그대로 말한다. 사람 이름·배우·패션 모델과 혼동하지 않는다. "
             "자기 성능·한계를 물으면 모르는 수치는 지어내지 않는다.")
 META_Q = re.compile(r"(너(의|는|가|를|한테)?\s*(모델|이름|정체|인공지능|ai|에이아이|누구)|"
                     r"(무슨|어떤|무엇)\s*(모델|ai|에이아이|인공지능)|모델\s*(이름|뭐|무엇|뭐야|뭐임)|"
