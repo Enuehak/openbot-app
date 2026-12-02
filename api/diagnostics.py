@@ -261,6 +261,33 @@ async def check_storage() -> dict:
                 "detail": "Hugging Face 응답 없음 (%s)" % type(exc).__name__, "ms": _ms(t0), "data": {}}
 
 
+def check_heal() -> dict:
+    """자가복원 워치독이 실제로 돌고 있는지(가짜 OK 없이 실제 상태만)."""
+    t0 = time.time()
+    try:
+        import self_heal
+        st = self_heal.status()
+    except Exception as exc:  # noqa: BLE001
+        return {"key": "heal", "name": "자가복원", "state": "warn",
+                "detail": "워치독 상태 확인 실패 (%s)" % type(exc).__name__, "ms": _ms(t0), "data": {}}
+    age = st.get("age")
+    actions = len(st.get("last_actions") or [])
+    stats = st.get("stats") or {}
+    state = "ok"
+    if not st.get("running"):
+        state = "warn"
+    elif age is None:
+        state = "ok"          # 20초 대기 후 첫 실행 전
+    elif age > max(180, st.get("interval", 60) * 3):
+        state = "warn"
+    detail = "워치독 %s · %d회 실행%s" % ("가동" if st.get("running") else "멈춤", st.get("runs", 0),
+                                       (" · 최근 복구 %d건" % actions) if actions else " · 최근 복구 없음")
+    if stats.get("revived") or stats.get("stuck_jobs") or stats.get("worker_restarts"):
+        detail += " (누적 복구 %d · 작업정리 %d · 워커 %d)" % (
+            stats.get("revived", 0), stats.get("stuck_jobs", 0), stats.get("worker_restarts", 0))
+    return {"key": "heal", "name": "자가복원", "state": state, "detail": detail, "ms": _ms(t0), "data": st}
+
+
 CHECKS = [
     ("server", check_server),
     ("models", check_models),
@@ -268,6 +295,7 @@ CHECKS = [
     ("video", check_video),
     ("gateway", check_gateway),
     ("storage", check_storage),
+    ("heal", check_heal),
 ]
 
 

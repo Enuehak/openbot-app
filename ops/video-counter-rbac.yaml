@@ -1,0 +1,37 @@
+# 영상 사용량 카운터 ConfigMap 권한 — openbot-conn-2 전용 서비스어카운트
+# 문제: 파드의 default SA 가 ConfigMap 을 못 읽어 /api/video/gpu/quota 가 503 usage_unknown,
+#       월 한도 카운터도 파드 재시작마다 사라졌다(로컬 파일 폴백).
+# 실제 영상 생성·한도 계산 로직은 건드리지 않고, 권한만 준다.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: openbot-api
+  namespace: enuehak-dev
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: openbot-video-counter
+  namespace: enuehak-dev
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["openbot-video-usage"]
+    verbs: ["get", "create", "update", "patch"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: openbot-video-counter
+  namespace: enuehak-dev
+subjects:
+  - kind: ServiceAccount
+    name: openbot-api
+    namespace: enuehak-dev
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: openbot-video-counter
