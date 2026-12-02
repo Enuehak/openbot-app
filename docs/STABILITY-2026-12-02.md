@@ -60,6 +60,11 @@
   (`tests/test_pool_fallback.py` — attempt 에 dict 가 들어오는지 assert) 추가, build 14 로 복구·실측.
   **모델 풀이나 폴백 코드를 고친 뒤에는 `python3 tests/test_pool_fallback.py` 를 반드시 돌린다.**
 
+## 5-2. www 도메인 503 수정
+
+`route/openbot-ink-www`(www.openbot.ink)가 **폐기된 구 프런트 `openbot-web`(0/0 파드)** 을 가리켜 503 이었다
+→ `openbot-web2` 로 변경, 실측 `www.openbot.ink/` 200 · `/api/health` 200.
+
 ## 6. 배포 방법
 
 * BuildConfig `openbot-conn-2` 는 Git(`https://github.com/Enuehak/openbot-app`) → `api/Dockerfile` 빌드.
