@@ -42,3 +42,25 @@
 
 * BuildConfig `openbot-conn-2` 는 이 저장소의 `api/Dockerfile` 로 빌드된다 (`oc start-build openbot-conn-2`).
 * 새 파일 `api/pool.py`, `api/self_heal.py` 는 Dockerfile COPY 목록에 포함되어 있어야 한다.
+
+## 5. 리소스·쿼터·무중단 (클러스터에 실제 적용)
+
+* 구 `openbot-connect` 가 `limits.memory 14Gi` 로 샌드박스 30Gi 중 절반을 잡고 있었다 → **4Gi / request 1Gi**.
+  (14Gi 는 `openbot-conn-2` 가 아니라 이쪽이었다. conn-2 는 오히려 3Gi 로 올려 영상 인코딩 여유를 줌.)
+* 죽은 ReplicaSet 22개 삭제(쿼터 30/30 포화 → 새 배포가 전부 실패하던 원인) + `revisionHistoryLimit=2`.
+* replicas 1 에 `maxUnavailable 25%` 라 롤아웃 때 잠깐 503 이 났다 → **maxUnavailable 0 / maxSurge 1** +
+  startup·readiness probe(`/api/health`, `/`). 2026-12-02 22:5x 두 차례 롤아웃 동안 사이트 200 유지 실측.
+* 영상 사용량 ConfigMap 권한: 파드 default SA 가 못 읽어 `/api/video/gpu/quota` 503·월 카운터 휘발 →
+  전용 SA `openbot-api` + Role `openbot-video-counter`(`ops/video-counter-rbac.yaml`). 지금 주 2h/25h·월 4/10 정상.
+
+## 6. 배포 방법
+
+* BuildConfig `openbot-conn-2` 는 Git(`https://github.com/Enuehak/openbot-app`) → `api/Dockerfile` 빌드.
+  GitHub 웹훅이 자동으로 빌드를 걸지 않으므로, push 후 `oc start-build openbot-conn-2` 로 시작한다.
+* 같은 저장소를 🎬(영상)·🎨(프런트) 부대가 함께 쓰므로 push 전 `git pull --rebase` 필수.
+
+## 7. 남은 환경 이슈 (사이트 결함 아님)
+
+* `curl` 로 접속하면 TLS 검증 실패(`unable to get local issuer certificate`): 서버는 leaf+중간 CA(`Let's Encrypt YR1`)를
+  정상 전송하지만, 이 컨테이너의 신뢰 저장소에 상위 루트가 없어서 생긴다. 브라우저(승범님 아이폰 포함)는 정상.
+* 영상 GPU: `KAGGLE_CONFIG_DIR/kaggle.json` 이 파드에 없어 `configured:false` → Kaggle 경로 비활성(🎬 부대 영역).
