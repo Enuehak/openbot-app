@@ -663,8 +663,8 @@ async def probe(model: str, wait: float = 30) -> dict:
         base, key, upstream_model = BASE, pool.current_key("OPENROUTER"), model
     if not key:
         return {"ok": False, "ms": 0, "code": 0, "reason": "no key"}
-    body = {"model": upstream_model, "messages": [{"role": "user", "content": "ping"}],
-            "max_tokens": 16, "stream": False}
+    body = {"model": upstream_model, "messages": [{"role": "user", "content": "Reply with the single word: ok"}],
+            "max_tokens": 64, "stream": False}
     t0 = time.monotonic()
     try:
         async with httpx.AsyncClient(timeout=wait, follow_redirects=False) as client:
@@ -673,10 +673,21 @@ async def probe(model: str, wait: float = 30) -> dict:
         ms = int((time.monotonic() - t0) * 1000)
         if res.status_code == 200:
             try:
-                content = res.json()["choices"][0]["message"].get("content")
+                doc = res.json()
+                choice = (doc.get("choices") or [{}])[0]
+                message = choice.get("message") or {}
+                content = message.get("content")
+                reasoning = message.get("reasoning_content") or message.get("reasoning")
+                used = ((doc.get("usage") or {}).get("completion_tokens") or 0)
+                finish = choice.get("finish_reason")
             except (ValueError, KeyError, IndexError, TypeError):
-                content = ""
-            if isinstance(content, str) and content.strip():
+                content = reasoning = ""
+                used, finish = 0, None
+            # 추론 모델은 짧은 프롬프트에 reasoning 만 내고 content 가 비는 경우가 있다 —
+            # 토큰을 실제로 쓴 흔적(finish_reason=length · completion_tokens>0 · reasoning)이 있으면 살아있는 모델이다.
+            alive = (isinstance(content, str) and content.strip()) or \
+                    (isinstance(reasoning, str) and reasoning.strip()) or used > 0 or finish == "length"
+            if alive:
                 return {"ok": True, "ms": ms, "code": 200, "reason": ""}
             return {"ok": False, "ms": ms, "code": 200, "reason": "empty content"}
         if res.status_code == 429:
