@@ -65,6 +65,7 @@ def log(action: str, detail: str, ok: bool = True, kind: str = "heal") -> None:
 async def heal_pool(force: bool = False) -> list[dict]:
     import free_router
     done: list[dict] = []
+    deadline = time.time() + (45 if force else 20)   # 점검 버튼이 오래 매달리지 않게 하는 예산
     try:
         ids = await free_router.catalog_ids()
     except Exception:  # noqa: BLE001
@@ -76,7 +77,9 @@ async def heal_pool(force: bool = False) -> list[dict]:
 
     # 2) 격리 해제 시점이 된 모델은 실제로 재보고, 살아나면 복구
     for model in pool.revive_due()[:3]:
-        res = await free_router.probe(model)
+        if time.time() > deadline:
+            break
+        res = await free_router.probe(model, wait=20)
         HEAL["stats"]["probes"] += 1
         free_router.apply_probe(model, res)
         if res.get("ok"):
@@ -95,9 +98,9 @@ async def heal_pool(force: bool = False) -> list[dict]:
     stale = [m for m in sorted(set(ids) | set(pool.HEALTH), key=pool.rank)
              if pool.configured(m) and now - pool.record(m)["last"] > PROBE_FRESH]
     for model in stale[:2 if not force else 4]:
-        if getattr(free_router.slots, "_value", 1) <= 0:
+        if getattr(free_router.slots, "_value", 1) <= 0 or time.time() > deadline:
             break
-        res = await free_router.probe(model)
+        res = await free_router.probe(model, wait=20)
         HEAL["stats"]["probes"] += 1
         before = bool(pool.record(model)["pruned"])
         free_router.apply_probe(model, res)
