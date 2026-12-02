@@ -42,7 +42,7 @@ HEAL = {
     "last_ok": 0,
     "last_actions": [],
     "history": deque(maxlen=200),
-    "stats": {"probes": 0, "revived": 0, "pruned": 0, "stuck_jobs": 0,
+    "stats": {"probes": 0, "revived": 0, "pruned": 0, "stuck_jobs": 0, "cooling_expired": 0,
               "temp_bytes": 0, "worker_restarts": 0, "state_resets": 0, "key_rotations": 0},
 }
 _TASK: asyncio.Task | None = None
@@ -70,9 +70,9 @@ async def heal_pool(force: bool = False) -> list[dict]:
     except Exception:  # noqa: BLE001
         ids = list(getattr(free_router.catalog, "items", {}))
 
-    # 1) 만료된 쿨다운 정리
+    # 1) 만료된 쿨다운 정리 (모델을 되살린 것이 아니라 '다시 시도 가능'으로 돌린 것)
     for model in pool.expire_cooldowns():
-        HEAL["stats"]["revived"] += 1
+        HEAL["stats"]["cooling_expired"] += 1
 
     # 2) 격리 해제 시점이 된 모델은 실제로 재보고, 살아나면 복구
     for model in pool.revive_due()[:3]:
