@@ -1,4 +1,6 @@
+import os
 import time
+from contextlib import asynccontextmanager
 from typing import Literal
 
 from fastapi import FastAPI, Request
@@ -7,6 +9,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
 
 import diagnostics
+import self_heal
 from campaigns import router as campaigns_router
 from diagnostics import router as diagnostics_router
 from free_router import router
@@ -14,13 +17,21 @@ from server_info import router as server_router
 from video import router as video_router
 from video_queue import router as video_gpu_router
 
-app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """앱이 떠 있는 동안 상시 자가복원 워치독을 함께 돌린다."""
+    self_heal.start()
+    yield
+
+
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 app.include_router(router)
 app.include_router(server_router)
 app.include_router(video_gpu_router)
 app.include_router(video_router)
 app.include_router(campaigns_router)
 app.include_router(diagnostics_router)
+app.include_router(self_heal.router)
 
 
 class Selection(BaseModel):
@@ -62,4 +73,5 @@ def adapter(selection: Selection):
 
 @app.get("/api/health")
 def health():
-    return {"connector": "available", "workspace_engine": False, "diagnostics": True}
+    return {"connector": "available", "workspace_engine": False, "diagnostics": True,
+            "self_heal": True, "version": os.getenv("APP_VERSION", "openbot-3")}

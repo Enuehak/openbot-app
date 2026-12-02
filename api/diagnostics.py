@@ -19,7 +19,11 @@ from fastapi.responses import JSONResponse
 
 router = APIRouter(prefix="/api/diagnostics", tags=["diagnostics"])
 
-GATEWAY = "https://jakeha2024.alwaysdata.net/gateway"
+# /gateway 는 656개 후보를 전부 재느라 20초 넘게 걸린다(실측).
+# 사이트가 실제로 쓰는 /gateway/site 는 같은 정보를 1초 안에 준다.
+GATEWAY = "https://jakeha2024.alwaysdata.net/gateway/site"
+GATEWAY_FULL = "https://jakeha2024.alwaysdata.net/gateway"
+GATEWAY_TIMEOUT = 4
 LAST: dict = {}
 CACHE_SECONDS = 20
 ERRORS: list = []          # filled by the app middleware in main.py
@@ -114,6 +118,12 @@ async def check_models() -> dict:
     if missing:
         state = "warn" if state == "ok" else state
         notes.append("키 없음: " + ",".join(missing))
+    try:
+        import pool
+        pruned, cooling = len(pool.pruned_list()), len(pool.cooling())
+        notes.append("자동삭제 %d · 쿨다운 %d" % (pruned, cooling))
+    except Exception:  # noqa: BLE001
+        pass
     detail = "모델 %d개 (OpenRouter %d · Groq %d · Gemini %d)%s" % (
         total, len(entries), len(extra) - len(free_router.gemini_models()), len(free_router.gemini_models()),
         (" · " + ", ".join(notes)) if notes else "")
@@ -175,43 +185,58 @@ async def check_video() -> dict:
 
 
 async def check_gateway() -> dict:
+    """분산 미러 게이트웨이 — 타임아웃은 사이트 장애가 아니므로 warn 으로만 알린다."""
     t0 = time.time()
     try:
-        async with httpx.AsyncClient(timeout=9, follow_redirects=True) as c:
+        async with httpx.AsyncClient(timeout=GATEWAY_TIMEOUT, follow_redirects=True) as c:
             r = await c.get(GATEWAY, headers={"Cache-Control": "no-cache"})
-        text = r.text[:4000]
-        up = down = None
+        ms = _ms(t0)
+        data = {}
         try:
-            data = json.loads(text)
-            if isinstance(data, dict):
-                for k in ("up", "up_nodes", "online"):
-                    if isinstance(data.get(k), int):
-                        up = data[k]
-                        break
-                for k in ("down", "down_nodes", "offline"):
-                    if isinstance(data.get(k), int):
-                        down = data[k]
-                        break
-                if up is None and isinstance(data.get("nodes"), list):
-                    nodes = data["nodes"]
-                    up = sum(1 for n in nodes if str(n.get("state", n.get("status", ""))).lower() in ("up", "ok", "online"))
-                    down = len(nodes) - up
+            data = r.json() if r.text.strip().startswith("{") else {}
         except ValueError:
-            pass
-        started = text.count("UP") if up is None else 0
-        state = "ok" if r.status_code == 200 else "warn"
+            data = {}
+        up = down = None
+        if isinstance(data, dict):
+            for k in ("mirror_ok", "up", "up_nodes", "online"):
+                if isinstance(data.get(k), int):
+                    up = data[k]
+                    break
+            for k in ("down", "down_nodes", "offline"):
+                if isinstance(data.get(k), int):
+                    down = data[k]
+                    break
+            if up is None and isinstance(data.get("results"), dict):
+                nodes = data["results"].values()
+                up = sum(1 for n in nodes if isinstance(n, dict) and n.get("ok"))
+                down = sum(1 for n in nodes if isinstance(n, dict) and not n.get("ok"))
+        sampled = data.get("sampled") if isinstance(data, dict) else None
+        state = "ok"
+        if r.status_code != 200:
+            state = "warn"
         if up == 0:
-            state = "bad"
-        detail = "게이트웨이 %d (%dms)" % (r.status_code, _ms(t0))
+            state = "warn"
+        if ms > 3000:
+            state = "warn"
+        detail = "게이트웨이 %d (%dms)" % (r.status_code, ms)
         if up is not None:
-            detail += " · 노드 UP %s / DOWN %s" % (up, down)
-        elif started:
-            detail += " · 응답에 UP %d회" % started
+            detail += " · 미러 UP %s%s / DOWN %s" % (up, ("(샘플 %d)" % sampled) if sampled else "", down)
+        latency = data.get("latency_ms") if isinstance(data, dict) else None
+        if isinstance(latency, int):
+            detail += " · 노드 지연 %dms" % latency
+        if state != "ok":
+            detail += " · 느리거나 일부 미러만 응답"
         return {"key": "gateway", "name": "분산 게이트웨이", "state": state, "detail": detail,
-                "ms": _ms(t0), "data": {"status": r.status_code, "up": up, "down": down}}
+                "ms": ms, "data": {"status": r.status_code, "up": up, "down": down, "sampled": sampled,
+                                   "latency_ms": latency}}
+    except (httpx.TimeoutException, asyncio.TimeoutError):
+        return {"key": "gateway", "name": "분산 게이트웨이", "state": "warn",
+                "detail": "게이트웨이 응답이 %ds 안에 오지 않음 — 사이트·채팅은 정상(미러 상태만 미확인)" % GATEWAY_TIMEOUT,
+                "ms": _ms(t0), "data": {"timeout": GATEWAY_TIMEOUT}}
     except Exception as exc:  # noqa: BLE001
-        return {"key": "gateway", "name": "분산 게이트웨이", "state": "bad",
-                "detail": "게이트웨이 응답 없음 (%s)" % type(exc).__name__, "ms": _ms(t0), "data": {}}
+        return {"key": "gateway", "name": "분산 게이트웨이", "state": "warn",
+                "detail": "게이트웨이 확인 불가 (%s) — 사이트·채팅은 정상" % type(exc).__name__,
+                "ms": _ms(t0), "data": {}}
 
 
 async def check_storage() -> dict:
@@ -273,6 +298,12 @@ async def report(heal: bool = False) -> dict:
     checks.append(check_errors())
 
     if heal:
+        try:
+            import self_heal
+            repair = await self_heal.run_once("diagnostics", force=True)
+            healed.extend(repair.get("healed") or ["복구할 것이 없음"])
+        except Exception as exc:  # noqa: BLE001
+            healed.append("자가복원 실행 실패(%s)" % type(exc).__name__)
         # 1) a dead model catalog: drop the backoff so the next chat retries upstream now
         if any(c["key"] == "models" and c["state"] == "bad" for c in checks):
             try:
@@ -299,6 +330,17 @@ async def report(heal: bool = False) -> dict:
             except Exception:  # noqa: BLE001
                 pass
 
+    healing = {}
+    try:
+        import self_heal
+        healing = {"watchdog": self_heal.status()}
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        import pool
+        healing["pool"] = pool.summary()
+    except Exception:  # noqa: BLE001
+        pass
     counts = {s: sum(1 for c in checks if c["state"] == s) for s in ("ok", "warn", "bad")}
     doc = {
         "at": datetime.now(timezone.utc).isoformat(),
@@ -306,7 +348,8 @@ async def report(heal: bool = False) -> dict:
         "summary": counts,
         "checks": checks,
         "healed": healed,
-        "version": os.getenv("APP_VERSION", "openbot-2"),
+        "healing": healing,
+        "version": os.getenv("APP_VERSION", "openbot-3"),
     }
     LAST.clear()
     LAST.update(doc)

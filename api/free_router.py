@@ -12,8 +12,9 @@ from urllib.parse import quote, urlsplit
 
 import browser_pool
 import httpx
+import pool
 from fastapi import APIRouter, HTTPException
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 router = APIRouter(prefix="/api/free")
@@ -208,11 +209,11 @@ async def browser_sources(urls):
 
 
 def groq_key():
-    return os.getenv("GROQ_API_KEY", "").strip()
+    return pool.current_key("GROQ")
 
 
 def gemini_key():
-    return os.getenv("GEMINI_API_KEY", "").strip()
+    return pool.current_key("GEMINI")
 
 
 def groq_models():
@@ -336,6 +337,7 @@ class Chat(StrictModel):
 
 @router.get("/models")
 async def models():
+    """살아있는 모델만, 실측 순위대로. 삭제된 모델은 사유와 함께 pruned 로 따로 알린다."""
     extra = {**groq_models(), **gemini_models()}
     try:
         items, stale = await catalog.read(display=True)
@@ -344,7 +346,10 @@ async def models():
             raise
         items, stale = {}, True
     items = {**items, **extra}
-    return {"models": sorted(items.values(), key=lambda m: (m["id"] != AUTO, m["name"])), "stale": stale}
+    alive = [m for mid, m in items.items() if pool.available(mid)]
+    alive.sort(key=lambda m: (pool.rank(m["id"]), m["name"]))
+    return {"models": alive, "stale": stale, "pruned": pool.pruned_list(),
+            "cooling": [c["id"] for c in pool.cooling()]}
 
 
 async def completion(key, body, base=BASE):
@@ -472,26 +477,65 @@ async def cancel(job_id: str):
     return {"stopped": bool(job)}
 
 
+async def attempt(model, request, sources, now, state):
+    """한 모델로 실제 전송. 실패하면 HTTPException 을 그대로 올려 폴백이 다음 모델을 고른다."""
+    if model in GROQ:
+        if not groq_key():
+            raise HTTPException(409, "model_removed")
+        return await send(groq_key(), groq_body(request, model, sources), GROQ_BASE, request.stream,
+                          now, state, sources, model=model)
+    if model in GEMINI:
+        key = gemini_key()
+        if not key:
+            raise HTTPException(409, "model_removed")
+        return await send(key, gemini_body(request, model, sources), GEMINI_BASE, request.stream,
+                          now, state, sources, model=model)
+    if model != AUTO and not ID.fullmatch(model):
+        raise HTTPException(400, "not_free")
+    entry = (await catalog.read())[0].get(model)
+    if not entry:
+        raise HTTPException(409, "model_removed")
+    key = pool.current_key("OPENROUTER")
+    if not key:
+        raise HTTPException(503, "not_configured")
+    body = {
+        "model": model,
+        "messages": [{"role": "system", "content": system(sources, AUTO_LABEL.get(model, model))}, *(m.model_dump() for m in request.messages)],
+        "stream": request.stream, "max_tokens": BUDGET[request.level - 1] if entry["levels"] else 1024,
+        "provider": {"max_price": {"prompt": 0, "completion": 0, "request": 0, "image": 0}},
+        "plugins": [],
+    }
+    if entry["levels"]:
+        # Reasoning shares the output budget, so deeper levels get a larger cap.
+        body["reasoning"] = {"effort": EFFORT[request.level - 1], "exclude": False}
+    return await send(key, body, BASE, request.stream, now, state, sources, model=model)
+
+
+def retry_after(exc: HTTPException) -> float:
+    try:
+        return float((exc.headers or {}).get("Retry-After") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def busy_reply(streaming: bool, reason: str = "all_models_busy"):
+    """모든 무료 모델이 동시에 막혔을 때도 '오류'가 아니라 짧은 안내로 답한다."""
+    text = "지금 무료 모델이 모두 잠깐 붐비고 있어요. 10초쯤 뒤에 다시 보내주시면 바로 이어서 답할게요."
+    if streaming:
+        job_id, job = secrets.token_urlsafe(16), Job()
+        jobs[job_id] = job
+        job.events.append(event(text=text, degraded=True, reason=reason))
+        job.done, job.ended = True, time.monotonic()
+        return stream(job_id, job)
+    return JSONResponse({"text": text, "model": None, "provider": None, "degraded": True, "reason": reason})
+
+
 @router.post("/chat")
 async def chat(request: Chat):
     if request.messages[-1].role != "user" or sum(len(m.content) for m in request.messages) > WINDOW:
         raise HTTPException(422, "invalid_messages")
-    if request.model in GROQ:
-        if not groq_key():
-            raise HTTPException(409, "model_removed")
-    elif request.model in GEMINI:
-        key = gemini_key()
-        if not key:
-            raise HTTPException(409, "model_removed")
-    else:
-        if request.model != AUTO and not ID.fullmatch(request.model):
-            raise HTTPException(400, "not_free")
-        entry = (await catalog.read())[0].get(request.model)
-        if not entry:
-            raise HTTPException(409, "model_removed")
-        key = os.getenv("OPENROUTER_API_KEY", "").strip()
-        if not key:
-            raise HTTPException(503, "not_configured")
+    if request.model != AUTO and request.model not in GROQ and request.model not in GEMINI and not ID.fullmatch(request.model):
+        raise HTTPException(400, "not_free")
     now = time.monotonic()
     while attempts and attempts[0] <= now - 60:
         attempts.popleft()
@@ -509,34 +553,37 @@ async def chat(request: Chat):
             sources = []
         else:
             sources = await wiki(content, 1.2 if request.level <= 2 else 2.5)
-        if request.model in GROQ:
-            return await send(groq_key(), groq_body(request, request.model, sources), GROQ_BASE, request.stream, now, state, sources)
-        if request.model in GEMINI:
-            return await send(key, gemini_body(request, request.model, sources), GEMINI_BASE, request.stream, now, state, sources)
-        body = {
-            "model": request.model,
-            "messages": [{"role": "system", "content": system(sources, AUTO_LABEL.get(request.model, request.model))}, *(m.model_dump() for m in request.messages)],
-            "stream": request.stream, "max_tokens": BUDGET[request.level - 1] if entry["levels"] else 1024,
-            "provider": {"max_price": {"prompt": 0, "completion": 0, "request": 0, "image": 0}},
-            "plugins": [],
-        }
-        if entry["levels"]:
-            # Reasoning shares the output budget, so deeper levels get a larger cap.
-            body["reasoning"] = {"effort": EFFORT[request.level - 1], "exclude": False}
         try:
-            return await send(key, body, BASE, request.stream, now, state, sources)
-        except HTTPException as e:
-            # Free auto answers from Groq when OpenRouter's shared free allowance is spent or busy.
-            if request.model != AUTO or e.status_code != 429 or not groq_key():
-                raise
-            backup = "groq/gpt-oss-20b:free" if request.level <= 2 else "groq/gpt-oss-120b:free"
+            known = list((await catalog.read(display=True))[0])
+        except HTTPException:
+            known = list(catalog.items)
+        order = (pool.chain(request.model, request.level, known) or [request.model])[:6]
+        last = None
+        for model in order:
+            if time.monotonic() - now > 100:
+                break
             try:
-                return await send(groq_key(), groq_body(request, backup, sources), GROQ_BASE, request.stream, now, state, sources)
-            except HTTPException as groq_error:
-                if groq_error.status_code not in (429, 503, 504) or not gemini_key():
+                result = await attempt(model, request, sources, now, state)
+            except HTTPException as exc:
+                last = exc
+                pool.note_failure(model, exc.status_code, str(exc.detail), retry_after(exc))
+                if str(exc.detail) == "daily_limit":
+                    prefix = "GROQ" if model.startswith("groq/") else "GEMINI" if model.startswith("gemini/") else "OPENROUTER"
+                    pool.rotate_key(prefix, "일일 한도")
+                if state["held"] is False or exc.status_code in (400, 422):
                     raise
-                gemini = "gemini/gemini-3.5-flash-lite:free"
-                return await send(gemini_key(), gemini_body(request, gemini, sources), GEMINI_BASE, request.stream, now, state, sources)
+                continue
+            except (asyncio.TimeoutError, httpx.HTTPError):  # noqa: PERF203
+                last = HTTPException(504, "timeout")
+                pool.note_failure(model, 504, "timeout")
+                if state["held"] is False:
+                    raise last from None
+                continue
+            pool.note_success(model, int((time.monotonic() - now) * 1000))
+            return result
+        # 어떤 모델도 답하지 못한 경우 — 사용자에게는 오류가 아니라 안내문으로
+        reason = getattr(last, "detail", "all_models_busy") or "all_models_busy"
+        return busy_reply(request.stream, str(reason))
     finally:
         if state["held"]:
             slots.release()
@@ -553,7 +600,9 @@ async def cited(sources, source):
         yield item
 
 
-async def send(key, body, base, streaming, now, state, sources=()):
+async def send(key, body, base, streaming, now, state, sources=(), model=None):
+    used = model or str(body.get("model") or "")
+    identity = {"model": used, "provider": pool.provider_label(used)}
     try:
         if streaming:
             lines = upstream(key, body) if base == BASE else upstream(key, body, base)
@@ -575,6 +624,7 @@ async def send(key, body, base, streaming, now, state, sources=()):
                     gone.task.cancel()
             job_id, job = secrets.token_urlsafe(16), Job()
             jobs[job_id] = job
+            job.events.append(event(**identity))
             job.task = asyncio.create_task(pump(job, cited(sources, relay(lines, now + 78))))
             return stream(job_id, job)
         res = await asyncio.wait_for(completion(key, body) if base == BASE else completion(key, body, base), 78)
@@ -590,8 +640,100 @@ async def send(key, body, base, streaming, now, state, sources=()):
             raise ValueError("empty")
         thinking = message.get("reasoning_content") or message.get("reasoning")
         thinking = thinking.strip()[:12000] if isinstance(thinking, str) else ""
-        return {"text": text.strip(), **({"thinking": thinking} if thinking else {}), **({"sources": cite(sources)} if sources else {})}
+        return {"text": text.strip(), **identity, **({"thinking": thinking} if thinking else {}),
+                **({"sources": cite(sources)} if sources else {})}
     except (asyncio.TimeoutError, httpx.TimeoutException):
         raise HTTPException(504, "timeout") from None
     except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError):
         raise HTTPException(502, "invalid_reply") from None
+
+
+# --------------------------------------------------------------------------- 풀 건강·자동 삭제
+async def probe(model: str, wait: float = 30) -> dict:
+    """모델 하나에 아주 짧은 추론을 실제로 보내 살아있는지 잰다.
+
+    반환: {"ok": bool, "ms": int, "code": int, "reason": str}
+    401/402/403/404/410 은 '이 모델·키는 못 쓴다'는 뜻이라 하드 실패로 본다.
+    """
+    if model in GROQ:
+        base, key, upstream_model = GROQ_BASE, groq_key(), GROQ[model][0]
+    elif model in GEMINI:
+        base, key, upstream_model = GEMINI_BASE, gemini_key(), GEMINI[model][0]
+    else:
+        base, key, upstream_model = BASE, pool.current_key("OPENROUTER"), model
+    if not key:
+        return {"ok": False, "ms": 0, "code": 0, "reason": "no key"}
+    body = {"model": upstream_model, "messages": [{"role": "user", "content": "ping"}],
+            "max_tokens": 16, "stream": False}
+    t0 = time.monotonic()
+    try:
+        async with httpx.AsyncClient(timeout=wait, follow_redirects=False) as client:
+            res = await client.post(base + "/chat/completions", json=body,
+                                    headers={"Authorization": "Bearer " + key})
+        ms = int((time.monotonic() - t0) * 1000)
+        if res.status_code == 200:
+            try:
+                content = res.json()["choices"][0]["message"].get("content")
+            except (ValueError, KeyError, IndexError, TypeError):
+                content = ""
+            if isinstance(content, str) and content.strip():
+                return {"ok": True, "ms": ms, "code": 200, "reason": ""}
+            return {"ok": False, "ms": ms, "code": 200, "reason": "empty content"}
+        if res.status_code == 429:
+            text = res.text[:300]
+            reason = "429 daily limit" if ("per-day" in text or "free_tier_daily" in text or "quota" in text.lower()) else "429 rate limited"
+            return {"ok": False, "ms": ms, "code": 429, "reason": reason}
+        return {"ok": False, "ms": ms, "code": res.status_code,
+                "reason": "%d upstream" % res.status_code}
+    except (asyncio.TimeoutError, httpx.TimeoutException):
+        return {"ok": False, "ms": int((time.monotonic() - t0) * 1000), "code": 0, "reason": "timeout"}
+    except httpx.HTTPError as exc:
+        return {"ok": False, "ms": int((time.monotonic() - t0) * 1000), "code": 0,
+                "reason": type(exc).__name__}
+
+
+def apply_probe(model: str, result: dict) -> None:
+    if result.get("ok"):
+        pool.note_success(model, result.get("ms", 0))
+    else:
+        pool.note_failure(model, result.get("code", 0), result.get("reason", ""))
+
+
+async def prune_now(limit: int = 6, candidates=()) -> dict:
+    """지금 바로 실측 프로브를 돌려 불량 모델을 목록에서 제거한다."""
+    todo = [m for m in candidates if m][:limit]
+    done = []
+    for model in todo:
+        if slots.locked() and len(done) >= 2:
+            break
+        result = await probe(model)
+        apply_probe(model, result)
+        done.append({"id": model, **result})
+    return {"probed": len(done), "results": done, "pruned": pool.pruned_list()}
+
+
+async def catalog_ids() -> list:
+    try:
+        return list((await catalog.read(display=True))[0])
+    except HTTPException:
+        return list(catalog.items)
+
+
+@router.get("/pruned")
+async def pruned():
+    return {"at": int(time.time()), "pruned": pool.pruned_list(), "cooling": pool.cooling(),
+            "summary": pool.summary()}
+
+
+@router.post("/prune")
+async def prune():
+    ids = await catalog_ids() + list(GROQ) + list(GEMINI)
+    ids.sort(key=pool.rank)
+    return await prune_now(6, ids)
+
+
+@router.get("/pool")
+async def pool_state():
+    ids = await catalog_ids()
+    return {"at": int(time.time()), "summary": pool.summary(),
+            "chain": pool.chain(AUTO, 3, ids), "catalog": len(ids)}

@@ -8,7 +8,8 @@ WORKDIR /app
 # the binary itself, so no system package repo is needed at build time.
 RUN python3 -m pip install --no-cache-dir "imageio-ffmpeg>=0.5,<0.7" || true
 
-COPY api/main.py api/free_router.py api/campaigns.py api/video.py api/video_queue.py api/video_master.py \
-     api/browser_pool.py api/server_info.py api/diagnostics.py api/standing_memory.txt /app/
+COPY api/main.py api/free_router.py api/pool.py api/self_heal.py api/campaigns.py api/video.py \
+     api/video_queue.py api/video_master.py api/browser_pool.py api/server_info.py \
+     api/diagnostics.py api/standing_memory.txt /app/
 EXPOSE 8080
 CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8080", "--timeout-keep-alive", "75"]
