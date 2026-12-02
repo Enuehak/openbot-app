@@ -1,5 +1,8 @@
-/* Shader backdrop — volumetric sunset, drifting cloud sea, light shafts and motes.
-   WebGL2, single full-screen pass, adaptive resolution to hold ~60fps on a phone. */
+/* openbot.ink — sunset above the cloud sea
+   One WebGL2 full-screen pass: a low sun with bloom and god rays, a perspective
+   cloud sea with soft volumetric tops, ridge silhouettes, high cirrus, stars and motes.
+   Internal resolution scales with the device and steps down if frames drop. */
+
 const VERT = `#version 300 es
 precision highp float;
 in vec2 aPos;
@@ -14,6 +17,8 @@ uniform vec2  uRes;
 uniform float uTime;
 uniform vec2  uPointer;
 
+const float HORIZON = -0.095;
+
 float hash21(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
 
 float vnoise(vec2 p){
@@ -25,160 +30,206 @@ float vnoise(vec2 p){
 
 float fbm(vec2 p, int oct){
   float v = 0., a = .5;
-  mat2 rot = mat2(.8, .6, -.6, .8);
-  for (int i = 0; i < 8; i++){
+  mat2 R = mat2(.80, .60, -.60, .80);
+  for (int i = 0; i < 7; i++){
     if (i >= oct) break;
     v += a * vnoise(p);
-    p = rot * p * 2.03 + 11.7;
+    p = R * p * 2.03 + vec2(11.7, 3.1);
     a *= .5;
   }
   return v;
 }
 
-/* Domain-warped cloud field, stretched along the horizon like a cloud sea. */
-float cloudField(vec2 uv, int oct){
-  vec2 p = vec2(uv.x * 1.9, uv.y * 3.4) + vec2(uTime * .006, uTime * .0016);
-  vec2 q = vec2(fbm(p, 3), fbm(p + vec2(5.2, 1.3), 3));
-  vec2 r = vec2(fbm(p + 4. * q + vec2(1.7, 9.2) + uTime * .012, oct),
-                fbm(p + 4. * q + vec2(8.3, 2.8) + uTime * .009, oct));
-  return fbm(p + 3.6 * r, oct + 1);
+float cloudField(vec2 p, float sx, float sy, vec2 drift, float seed, int oct, float warpAmt){
+  vec2 q = vec2(p.x * sx, p.y * sy) + drift + vec2(seed, seed * 1.7);
+  vec2 w = vec2(fbm(q * .55, 2), fbm(q * .55 + vec2(4.7, 8.3), 2));
+  return fbm(q + warpAmt * (w - .5), oct);
+}
+
+vec3 cloudShade(float d, float sunAmt){
+  float rim = exp(-abs(d - .545) * 34.);
+  float body = smoothstep(.545, .82, d);
+  vec3 darkC = mix(vec3(.014, .011, .024), vec3(.075, .034, .040), sunAmt);
+  vec3 litC  = mix(vec3(.24, .13, .16), vec3(1.15, .53, .26), pow(sunAmt, .8));
+  vec3 c = mix(darkC, litC, pow(sunAmt, .65) * (1. - body * .58));
+  c += vec3(1.55, .86, .48) * rim * sunAmt * 1.05;
+  c *= (.52 + .48 * body);
+  return c;
+}
+
+vec3 aces(vec3 x){
+  return clamp((x * (2.51 * x + .03)) / (x * (2.43 * x + .59) + .14), 0., 1.);
 }
 
 void main(){
   vec2 uv = vUv;
-  vec2 cc = uv - .5;
   float aspect = uRes.x / max(uRes.y, 1.);
-  vec2 p = vec2(cc.x * aspect, cc.y);
+  vec2 p = vec2((uv.x - .5) * aspect, uv.y - .5);
+  p += (uPointer - .5) * vec2(.032, .020);
 
-  // slow pointer parallax
-  vec2 par = (uPointer - .5) * .035;
-  p += par;
+  float sunX = clamp(.320 * aspect, .060, .340);
+  vec2 sunPos = vec2(sunX + .016 * sin(uTime * .019), HORIZON + .030 + .007 * sin(uTime * .043));
+  float dSun = length((p - sunPos) * vec2(1.0, 1.30));
 
-  float horizon = .02;
-  float above = smoothstep(-.55, .55, p.y);
-  float sunY = -.015 + .012 * sin(uTime * .07);
+  // ── sky above the horizon ───────────────────────────────
+  float st = clamp((p.y - HORIZON) / .55, 0., 1.);
+  vec3 col = mix(vec3(.46, .125, .050), vec3(.085, .042, .075), smoothstep(0., .028, st));
+  col = mix(col, vec3(.022, .020, .062), smoothstep(.02, .085, st));
+  col = mix(col, vec3(.0045, .0085, .0340), smoothstep(.08, .38, st));
+  col = mix(col, vec3(.0012, .0020, .0090), smoothstep(.40, .90, st));
+  col += vec3(.0016, .0042, .0120) * smoothstep(.05, .85, st) * (0.55 + 0.45 * (1. - uv.x));
 
-  // ── sky ────────────────────────────────────────────────
-  vec3 zenith  = vec3(.010, .013, .028);
-  vec3 high    = vec3(.060, .045, .090);
-  vec3 mid     = vec3(.34, .150, .195);
-  vec3 low     = vec3(1.06, .55, .30);
-  vec3 ground  = vec3(.16, .105, .12);
-
-  float t = clamp((p.y + .44) / .98, 0., 1.);
-  vec3 sky = mix(low, mid, smoothstep(.02, .46, t));
-  sky = mix(sky, high, smoothstep(.42, .80, t));
-  sky = mix(sky, zenith, smoothstep(.74, 1.05, t));
-  sky *= 1.02;                       // exposure
-
-  // sun disc + hazy bloom
-  vec2 sunPos = vec2(-.10 + .05 * sin(uTime * .03), sunY);
-  float dSun = length((p - sunPos) * vec2(1., 1.12));
-  float disc = smoothstep(.026, .008, dSun);
-  float halo = exp(-dSun * 4.2) * .95 + exp(-dSun * 1.15) * .34;
-  sky += vec3(1.0, .58, .28) * halo * .62;
-  sky += vec3(1.85, 1.34, .95) * disc;
-
-  // ── clouds ─────────────────────────────────────────────
-  float lift = smoothstep(-.06, .62, p.y);
-  float density = 0.;
-  float light = 0.;
-
-  if (p.y > -.18){
-    // Cheap density for the light-ray march.
-    float coarse = cloudField(uv + vec2(0., .02), 2);
-    vec2 sunDir = normalize(sunPos - p);
-    float occ = 0., steps = 14.;
-    for (float i = 1.; i <= 14.; i++){
-      vec2 sp = p + sunDir * (i / steps) * 1.05;
-      float d = cloudField(vec2(sp.x / aspect + .5, sp.y * .5 + .5) + vec2(0., .02), 2);
-      occ += smoothstep(.52, .86, d) * (1. - i / steps);
-    }
-    float rays = exp(-occ * 2.6);
-    sky += vec3(1.0, .64, .34) * rays * .55 * exp(-dSun * 1.15);
-
-    density = cloudField(uv, 4);
-    float edge = smoothstep(.60, .86, density);
-    float core = smoothstep(.70, .95, density);
-
-    // lighting: near the sun = warm rim, away = cool shadowed underside
-    float sunProx = exp(-distance(uv * vec2(1., 1.25), sunPos * vec2(1., 1.25)) * 2.1);
-    vec3 cloudShade = mix(vec3(.055, .050, .085), vec3(.24, .15, .21), sunProx);
-    vec3 cloudLit   = mix(vec3(.62, .40, .38), vec3(1.85, 1.20, .78), sunProx);
-    light = sunProx;
-    vec3 cloudCol = mix(cloudShade, cloudLit, smoothstep(.42, .96, density) * (.40 + .60 * sunProx)) * 1.15;
-    cloudCol += vec3(1.0, .72, .5) * core * sunProx * .55;
-
-    // far cloud bank sits lower and fades into haze
-    float fade = smoothstep(-.16, .30, p.y) * (1. - smoothstep(.55, .92, p.y) * .55);
-    sky = mix(sky, cloudCol, edge * fade * .96);
-    sky += vec3(1.0, .80, .60) * core * fade * .05;
-  }
-
-  // sun pillar: the glow smeared straight down onto the haze
-  float pillar = exp(-abs(p.x - sunPos.x) * 9.0) * exp(-max(0., sunY - p.y) * 3.2) * .55;
-  sky += vec3(1.0, .62, .34) * pillar * smoothstep(-.10, .45, p.y);
-
-  // ── light shafts from the sun ───────────────────────────
+  // stars
   {
-    float ang = atan(p.y - sunY, p.x - sunPos.x);
-    float n1 = vnoise(vec2(ang * 9.0, uTime * .035));
-    float n2 = vnoise(vec2(ang * 21.0 - uTime * .02, 3.7));
-    float shafts = pow(clamp(n1 * .65 + n2 * .45, 0., 1.), 3.2);
-    float reach = exp(-dSun * .85) * smoothstep(-.55, .35, p.y);
-    sky += vec3(1.0, .66, .36) * shafts * reach * .55;
-  }
-
-  // ── horizon ridge (dark pine silhouettes) ──────────────
-  float ridgeH = -.40 + .045 * sin(p.x * 2.1 + .8) + .028 * sin(p.x * 5.7 + 2.1)
-               + .016 * sin(p.x * 11. + 4.2) + .010 * sin(p.x * 23. + 1.1);
-  float ridge = smoothstep(ridgeH + .004, ridgeH - .004, p.y);
-  // distant haze line
-  float haze = exp(-abs(p.y + .40) * 18.) * .35;
-  sky += vec3(1.0, .66, .45) * haze;
-
-  vec3 ridgeCol = mix(vec3(.045, .032, .045), vec3(.12, .075, .09), smoothstep(-.75, -.30, p.y));
-  sky = mix(sky, ridgeCol, ridge * .92);
-
-  // far treeline fringe
-  float fringe = smoothstep(ridgeH + .03, ridgeH, p.y) - ridge;
-  sky += vec3(.9, .55, .4) * max(fringe, 0.) * .10;
-
-  // ── floating motes ─────────────────────────────────────
-  vec2 mp = vec2(uv.x * aspect, uv.y);
-  for (int i = 0; i < 3; i++){
-    float fi = float(i);
-    vec2 gp = mp * (14. + fi * 8.);
-    gp.y += uTime * (.35 + fi * .18);
-    vec2 id = floor(gp);
-    vec2 f = fract(gp) - .5;
-    float h = hash21(id + fi * 7.7);
-    float h2 = hash21(id + 3.1 + fi);
-    if (h > .90){
-      float tw = .5 + .5 * sin(uTime * 1.7 + h2 * 24.);
-      float rad = .055 + .035 * h2;
-      float m = smoothstep(rad, 0., length(f)) * tw;
-      vec2 world = (id + .5 + vec2(sin(uTime * .4 + h2 * 9.) * .18, 0.)) / (14. + fi * 8.);
-      float warm = exp(-distance(world, vec2(sunPos.x * .5 + .5, sunY + .45)) * 3.);
-      sky += mix(vec3(.75, .78, .95), vec3(1.6, 1.2, .8), warm) * m * (.30 + .5 * warm) * (1. - fi * .22);
+    vec2 sp = vec2(p.x * aspect, p.y) * 170.;
+    vec2 id = floor(sp), f = fract(sp) - .5;
+    float h = hash21(id + 7.3);
+    if (h > .987 && p.y > .08){
+      float tw = .55 + .45 * sin(uTime * (1.1 + h * 2.2) + h * 33.);
+      float m = smoothstep(.10, .0, length(f)) * tw;
+      float mask = smoothstep(.08, .28, p.y) * (1. - smoothstep(.78, 1.0, p.y));
+      col += mix(vec3(.42, .52, .82), vec3(.92, .82, .68), h) * m * .60 * mask;
     }
   }
 
-  // ── grade ──────────────────────────────────────────────
-  float vig = smoothstep(1.32, .30, length(cc * vec2(1.02, 1.12)));
-  sky *= mix(.82, 1.0, vig);
+  // sun disc + bloom
+  float disc = smoothstep(.020, .009, dSun);
+  float bloom = exp(-dSun * 12.0) * .75 + exp(-dSun * 3.6) * .17 + exp(-dSun * 1.3) * .022;
+  col += vec3(1.20, .62, .30) * bloom * .62;
+  col += vec3(2.40, 1.55, .95) * disc * 1.8;
 
-  // gentle film grain
-  float g = hash21(uv * uRes + fract(uTime) * 137.) - .5;
-  sky += g * .012;
+  // ember band on the horizon
+  float band = exp(-abs(p.y - HORIZON) * 20.0) * (.30 + .70 * exp(-abs(p.x - sunPos.x) * 1.8)) * (.55 + .45 * fbm(vec2(p.x * 2.6, 4.4), 3));
+  col += vec3(1.0, .38, .15) * band * .24;
 
-  // warm/cool split-tone + ACES-ish tonemap
-  sky = mix(sky, sky * vec3(1.05, .98, .93), smoothstep(.5, 1., t));
-  sky = (sky * (2.51 * sky + .03)) / (sky * (2.43 * sky + .59) + .14);
-  sky = pow(max(sky, 0.), vec3(.4545));
-  sky = mix(sky, sky * vec3(1.02, 1.0, .99), .6);
+  // ── high cirrus ─────────────────────────────────────────
+  {
+    float c = cloudField(p, 1.25, 9.0, vec2(uTime * .0042, uTime * .0011), 3.1, 3, 1.2);
+    c = c * .84 + fbm(vec2(p.x * 8., p.y * 30.) + uTime * .006, 2) * .16;
+    float a = smoothstep(.60, .75, c) * smoothstep(.10, .34, p.y) * (1. - smoothstep(.56, .90, p.y));
+    vec3 cc = mix(vec3(.16, .10, .15), vec3(.85, .45, .28), exp(-dSun * 2.4));
+    col = mix(col, cc, a * .22);
+  }
 
-  outColor = vec4(sky, 1.);
+  // ── thin cloud veil crossing the sun ────────────────────
+  {
+    float v = cloudField(p, 2.2, 10.5, vec2(uTime * .012, uTime * .002), 9.3, 4, 1.7);
+    float a = smoothstep(.555, .640, v) * smoothstep(HORIZON + .150, HORIZON + .030, p.y) * smoothstep(HORIZON - .02, HORIZON + .02, p.y);
+    float prox = exp(-length((p - sunPos) * vec2(.9, 2.4)) * 1.9);
+    vec3 cc = mix(vec3(.035, .022, .034), vec3(.55, .24, .14), prox);
+    col = mix(col, cc, a * .55);
+  }
+
+  // ── cloud bank on the horizon (puff cells, sunlit tops) ──
+  if (p.y > HORIZON - .03){
+    float band = smoothstep(HORIZON - .012, HORIZON + .020, p.y) * (1. - smoothstep(HORIZON + .075, HORIZON + .150, p.y));
+    vec2 cp = vec2(p.x * 4.30, (p.y - HORIZON) * 7.6) + vec2(uTime * .022, 0.);
+    float mass = fbm(cp * .58 + 4.2, 4);
+    float mask = smoothstep(.10, .38, mass);
+
+    vec2 sp = cp * 1.30 + vec2(0., uTime * .005);
+    vec2 ip = floor(sp), fp = fract(sp);
+    float md = 9.; vec2 best = vec2(0.);
+    for (int y = -1; y <= 1; y++){
+      for (int x = -1; x <= 1; x++){
+        vec2 g = vec2(float(x), float(y));
+        vec2 o = vec2(hash21(ip + g), hash21(ip + g + vec2(7.7, 3.1)));
+        vec2 r = g + o - fp;
+        float d = dot(r, r);
+        if (d < md){ md = d; best = r; }
+      }
+    }
+    float puff = 1. - sqrt(md);
+    float detailF = fbm(sp * 3.1 + 9.1, 3);
+    float height = puff * .60 + mass * .22 + (detailF - .5) * .30;
+
+    vec3 nrm = normalize(vec3(-best * 1.6, .90));
+    float ndl = clamp(dot(nrm, normalize(vec3(.34, .52, .78))), 0., 1.);
+    float prox = exp(-length((p - sunPos) * vec2(.95, 1.60)) * 2.35);
+
+    float body = smoothstep(.26, .86, height);
+    float topLight = smoothstep(.30, .95, ndl) * (.30 + .70 * body);
+    float edge = smoothstep(.500, .545, height) * (1. - smoothstep(.60, .78, height));
+    vec3 bodyC = mix(vec3(.011, .011, .028), vec3(.15, .065, .055), pow(prox, .9));
+    vec3 rimC  = mix(vec3(.42, .31, .38), vec3(1.65, .96, .60), pow(prox, .70));
+    vec3 cc = mix(bodyC, rimC, topLight * (.20 + .80 * prox));
+    cc += rimC * edge * prox * 1.10;
+    cc += vec3(.030, .055, .125) * (1. - ndl) * body * .50;
+
+    float a = smoothstep(.435, .500, height) * band * mask * 1.18;
+    col = mix(col, cc, a * .98);
+    col += vec3(1.0, .52, .24) * prox * a * .22;
+  }
+
+  // ── haze valley under the bank ──────────────────────────
+  {
+    float d = smoothstep(HORIZON + .004, HORIZON - .050, p.y);
+    col = mix(col, vec3(.012, .013, .034), d * .94);
+    // soft cloud tops far below
+    float below = max(.002, HORIZON + .004 - p.y);
+    vec2 w = vec2(p.x * (1.6 / (below + .10)), 1.7 / (below + .10)) + vec2(uTime * .010, 0.);
+    float n = fbm(w * 1.4, 4);
+    col = mix(col, vec3(.030, .022, .040), smoothstep(.42, .66, n) * smoothstep(0., .06, below) * .55);
+  }
+
+  // ── god rays ────────────────────────────────────────────
+  {
+    float ang = atan(p.y - sunPos.y, p.x - sunPos.x);
+    float n1 = fbm(vec2(ang * 7.0, uTime * .028), 3);
+    float n2 = fbm(vec2(ang * 18.0 - uTime * .016, 4.7), 2);
+    float shafts = pow(clamp(n1 * .70 + n2 * .40, 0., 1.), 3.0);
+    float reach = exp(-dSun * 1.10) * smoothstep(HORIZON - .02, HORIZON + .26, p.y) * (1. - smoothstep(.44, .84, p.y));
+    col += vec3(1.0, .42, .17) * shafts * reach * .30;
+  }
+
+  // ── ridges (far ones break through the cloud sea) ───────
+  {
+    float h1 = -.320 + (fbm(vec2(p.x * 1.15 + 3.0, 7.7), 3) - .5) * .190 + .022 * sin(p.x * 3.1 + 1.2);
+    float m1 = smoothstep(h1 + .0015, h1 - .0015, p.y);
+    vec3 c1 = mix(vec3(.030, .018, .024), vec3(.012, .008, .014), smoothstep(-.28, -.18, p.y));
+    c1 += vec3(.72, .24, .10) * exp(-abs(p.y - h1) * 95.) * .45;
+    col = mix(col, c1, m1);
+
+    float h2 = -.385 + (fbm(vec2(p.x * 2.05 + 12.0, 2.3), 4) - .5) * .200 + .016 * sin(p.x * 5.3 + 2.7);
+    float m2 = smoothstep(h2 + .0015, h2 - .0015, p.y);
+    vec3 c2 = mix(vec3(.014, .0095, .014), vec3(.0048, .0040, .0075), smoothstep(-.40, -.28, p.y));
+    col = mix(col, c2, m2);
+
+    float h3 = -.455 + (fbm(vec2(p.x * 3.3 + 21.0, 9.1), 3) - .5) * .160 + .012 * sin(p.x * 9.0 + 4.1);
+    float m3 = smoothstep(h3 + .0015, h3 - .0015, p.y);
+    col = mix(col, vec3(.0020, .0018, .0032), m3);
+  }
+
+  // ── motes ───────────────────────────────────────────────
+  {
+    vec2 mp = vec2(uv.x * aspect, uv.y);
+    for (int i = 0; i < 2; i++){
+      float fi = float(i);
+      float sc = 13.0 + fi * 9.0;
+      vec2 gp = mp * sc;
+      gp.y += uTime * (.30 + fi * .16);
+      gp.x += sin(uTime * .25 + fi) * .4;
+      vec2 id = floor(gp);
+      vec2 f = fract(gp) - .5;
+      float h = hash21(id + fi * 13.7);
+      if (h > .912){
+        float tw = .55 + .45 * sin(uTime * 1.3 + h * 40.);
+        float rad = .05 + .045 * hash21(id + 2.9);
+        float m = smoothstep(rad, 0., length(f)) * tw;
+        vec2 world = (id + .5) / sc;
+        float warm = exp(-distance(world, vec2(sunPos.x * .5 + .5, sunPos.y + .5)) * 3.2);
+        col += mix(vec3(.50, .58, .86), vec3(1.55, .98, .62), warm) * m * (.24 + .55 * warm) * (1. - fi * .25);
+      }
+    }
+  }
+
+  // ── grade ───────────────────────────────────────────────
+  float vig = smoothstep(1.42, .38, length((uv - .5) * vec2(1.02, 1.10)));
+  col *= mix(.64, 1.0, vig);
+  col = aces(col * 1.02);
+  col = pow(max(col, 0.), vec3(1. / 2.2));
+  col += (hash21(uv * uRes + fract(uTime) * 137.) - .5) * .009;
+  outColor = vec4(col, 1.);
 }`;
 
 export function startShader(canvas) {
@@ -217,9 +268,10 @@ export function startShader(canvas) {
   const uPointer = gl.getUniformLocation(prog, 'uPointer');
 
   const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const mobile = matchMedia('(max-width: 860px)').matches;
-  let scale = mobile ? .5 : .62;      // internal render scale
-  let maxDpr = 1.4;
+  const fixedQuality = location.search.includes('hq');
+  const mobile = matchMedia('(max-width: 980px)').matches;
+  let scale = mobile ? .55 : .70;
+  const maxDpr = 1.35;
   let raf = 0, last = 0, acc = 0, frames = 0, running = true;
   const pointer = {x: .5, y: .5, tx: .5, ty: .5};
 
@@ -239,27 +291,27 @@ export function startShader(canvas) {
     if (!last) last = now;
     const dt = now - last; last = now;
 
-    // adaptive quality: if we can't hold ~50fps, render smaller
     acc += dt; frames++;
-    if (acc > 1400) {
+    if (acc > 1600) {
       const fps = frames * 1000 / acc;
-      if (fps < 46 && scale > .32) { scale = Math.max(.32, scale - .08); resize(); }
+      if (!fixedQuality && fps < 48 && scale > .34) { scale = Math.max(.34, scale - .07); resize(); }
       acc = 0; frames = 0;
     }
 
-    pointer.x += (pointer.tx - pointer.x) * .045;
-    pointer.y += (pointer.ty - pointer.y) * .045;
+    pointer.x += (pointer.tx - pointer.x) * .05;
+    pointer.y += (pointer.ty - pointer.y) * .05;
 
     gl.uniform2f(uRes, canvas.width, canvas.height);
-    gl.uniform1f(uTime, reduce ? 12.0 : now * .001);
+    gl.uniform1f(uTime, reduce ? 26.0 : now * .001);
     gl.uniform2f(uPointer, pointer.x, pointer.y);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   };
 
   const onMove = (e) => {
     const t = e.touches ? e.touches[0] : e;
-    pointer.tx = (t.clientX / window.innerWidth);
-    pointer.ty = 1 - (t.clientY / window.innerHeight);
+    if (!t) return;
+    pointer.tx = t.clientX / window.innerWidth;
+    pointer.ty = 1 - t.clientY / window.innerHeight;
   };
   window.addEventListener('pointermove', onMove, {passive: true});
   window.addEventListener('resize', () => { resize(); }, {passive: true});
@@ -271,7 +323,5 @@ export function startShader(canvas) {
 
   resize();
   raf = requestAnimationFrame(draw);
-  return {
-    stop() { running = false; cancelAnimationFrame(raf); },
-  };
+  return { stop() { running = false; cancelAnimationFrame(raf); } };
 }

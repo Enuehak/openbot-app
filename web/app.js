@@ -7,17 +7,33 @@ const S = {
   modelName: '무료 자동 선택',
   level: 1,
   mode: null,              // null | 'video'
-  videoSeconds: 10,
-  messages: [],            // {role, content}
-  sources: [],
+  seconds: 10,
+  resolution: '1080p60',
+  messages: [],            // {role, content, thinking}
   busy: false,
-  abort: null,
   jobId: null,
   sessionId: null,
   sessions: [],
+  quota: null,
 };
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, html) => { const n = document.createElement(tag); if (cls) n.className = cls; if (html != null) n.innerHTML = html; return n; };
+const ESC = (s) => String(s).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+
+const DURATIONS = [5, 10, 15, 30, 60];
+const RESOLUTIONS = [
+  {id: '720p60', short: 'HD', label: '720p60'},
+  {id: '1080p60', short: 'FHD', label: '1080p60'},
+  {id: '1440p60', short: '2K', label: '1440p60'},
+  {id: '2160p60', short: '4K', label: '2160p60'},
+];
+const FACTOR = {'720p60': 1.5, '1080p60': 2.3, '1440p60': 4.0, '2160p60': 8.2};
+const STAGES = [
+  {key: 'prompt', label: '프롬프트 분석'},
+  {key: 'render', label: '장면 렌더'},
+  {key: 'compose', label: '합성·업스케일'},
+  {key: 'encode', label: 'MP4 인코딩'},
+];
 
 /* ─────────────── boot ─────────────── */
 startShader($('bg'));
@@ -29,48 +45,58 @@ setInterval(ping, 45000);
 
 /* ─────────────── health ─────────────── */
 async function ping() {
-  const pill = $('statusPill'), btn = $('diagBtn');
+  const pill = $('statusPill'), chip = $('connChip');
   try {
     const r = await fetch('/api/free/models', {cache: 'no-store'});
     if (!r.ok) throw new Error(r.status);
     const j = await r.json();
     setModels(j.models || []);
+    const n = (j.models || []).length;
     pill.classList.add('is-ok'); pill.classList.remove('is-bad');
-    pill.querySelector('span').textContent = `실서버 연결됨 · 모델 ${(j.models || []).length}`;
-    btn.classList.add('is-ok');
+    pill.querySelector('span').textContent = `실서버 연결 · 모델 ${n}`;
+    chip.classList.add('is-ok'); chip.classList.remove('is-bad');
+    $('connText').textContent = `연결됨 · 모델 ${n}`;
   } catch {
     pill.classList.remove('is-ok'); pill.classList.add('is-bad');
     pill.querySelector('span').textContent = '서버 응답 없음';
-    btn.classList.remove('is-ok'); btn.classList.add('is-bad');
+    chip.classList.remove('is-ok'); chip.classList.add('is-bad');
+    $('connText').textContent = '오프라인';
   }
 }
 
 /* ─────────────── views ─────────────── */
+const TITLES = {home: '새 작업', chat: '대화', video: '동영상', study: '기말정복 AI', campaigns: '체험단', library: '라이브러리', diagnostics: '풀 상태 점검'};
+
 function setView(v, opts = {}) {
   S.view = v;
+  $('app').dataset.view = v;
   document.querySelectorAll('.view').forEach(n => n.classList.toggle('is-active', n.id === 'view-' + v));
   document.querySelectorAll('.nav-item').forEach(n => n.classList.toggle('is-active', n.dataset.view === v));
-  const titles = {home: '새 작업', chat: '대화', video: '동영상', study: '기말정복 AI', campaigns: '체험단', library: '라이브러리', diagnostics: '풀 상태 점검'};
-  $('crumb').textContent = titles[v] || '새 작업';
+  $('crumb').textContent = TITLES[v] || '새 작업';
   if (v === 'study') {
     const f = $('frame');
     if (!f.src || f.src === 'about:blank') f.src = 'https://jakeha2024-jung2-final-study.static.hf.space/';
   }
   if (v === 'library') renderLibrary();
+  if (v === 'video') { syncChips(); loadQuota(); setTimeout(() => $('videoPrompt').focus(), 120); }
   if (v === 'diagnostics') openDiag();
   if (opts.closeSide !== false) closeSidebar();
   if (v === 'chat') requestAnimationFrame(scrollDown);
 }
 document.querySelectorAll('.nav-item').forEach(btn => btn.addEventListener('click', () => {
   const v = btn.dataset.view;
-  if (v === 'video') { enableVideo(); setView('home'); $('input').focus(); return; }
+  if (v === 'video') { setView('video'); return; }
   if (v === 'campaigns') { startCampaignPrompt(); return; }
-  if (v === 'diagnostics') { setView('home', {closeSide: false}); openDiag(); return; }
+  if (v === 'diagnostics') { openDiag(); return; }
   setView(v);
 }));
 document.querySelectorAll('[data-view]').forEach(n => {
   if (n.classList.contains('nav-item')) return;
-  n.addEventListener('click', () => setView(n.dataset.view));
+  n.addEventListener('click', () => {
+    const v = n.dataset.view;
+    if (v === 'diagnostics') { openDiag(); return; }
+    setView(v);
+  });
 });
 
 /* ─────────────── sidebar ─────────────── */
@@ -79,11 +105,16 @@ function closeSidebar() { $('sidebar').classList.remove('open'); }
 $('menuBtn').addEventListener('click', openSidebar);
 $('sideClose').addEventListener('click', closeSidebar);
 $('scrim').addEventListener('click', closeSidebar);
-$('newTask').addEventListener('click', () => newSession());
+$('newTask').addEventListener('click', newSession);
 $('settingsBtn').addEventListener('click', () => toast('설정은 준비 중입니다'));
 $('diagBtn').addEventListener('click', openDiag);
-$('attachBtn').addEventListener('click', () => toast('첨부는 다음 업데이트에서 열립니다'));
-$('frameOpen').addEventListener('click', () => {});
+$('attachBtn').addEventListener('click', () => toast('파일 첨부는 다음 업데이트에서 열립니다'));
+$('clearRecent').addEventListener('click', () => {
+  S.sessions = [];
+  localStorage.removeItem('ob.sessions');
+  renderRecent();
+  toast('최근 작업을 지웠습니다');
+});
 window.addEventListener('keydown', e => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); newSession(); }
   if (e.key === 'Escape') { closeSheets(); $('diagModal').hidden = true; closeSidebar(); }
@@ -91,7 +122,7 @@ window.addEventListener('keydown', e => {
 
 /* ─────────────── sessions ─────────────── */
 function newSession() {
-  S.messages = []; S.sources = []; S.jobId = null; S.sessionId = null;
+  S.messages = []; S.jobId = null; S.sessionId = null;
   $('timeline').innerHTML = '';
   disableVideo(true);
   setView('home');
@@ -103,7 +134,7 @@ function saveSession() {
   const first = S.messages.find(m => m.role === 'user');
   if (!first) return;
   if (!S.sessionId) S.sessionId = 'c' + Date.now();
-  const entry = {id: S.sessionId, title: first.content.slice(0, 40), at: Date.now(), messages: S.messages.slice(-40)};
+  const entry = {id: S.sessionId, title: first.content.slice(0, 46), at: Date.now(), messages: S.messages.slice(-40)};
   S.sessions = [entry, ...S.sessions.filter(s => s.id !== entry.id)].slice(0, 24);
   localStorage.setItem('ob.sessions', JSON.stringify(S.sessions));
   renderRecent();
@@ -111,9 +142,10 @@ function saveSession() {
 function renderRecent() {
   const box = $('recentList');
   box.innerHTML = '';
-  if (!S.sessions.length) { box.appendChild(el('div', 'recent-empty', '아직 대화가 없습니다')); return; }
-  S.sessions.slice(0, 12).forEach(s => {
-    const b = el('button', 'recent-item', `<span>${escapeHtml(s.title)}</span>`);
+  if (!S.sessions.length) { box.appendChild(el('div', 'recent-empty', '아직 작업이 없습니다.\n첫 작업을 시작해 보세요.')); return; }
+  S.sessions.slice(0, 14).forEach(s => {
+    const b = el('button', 'recent-item', `<i></i><span>${ESC(s.title)}</span>`);
+    b.title = s.title;
     b.addEventListener('click', () => loadSession(s.id));
     box.appendChild(b);
   });
@@ -129,10 +161,9 @@ function loadSession(id) {
 function renderLibrary() {
   const g = $('libGrid');
   g.innerHTML = '';
-  if (!S.sessions.length) { g.appendChild(el('div', 'lib-card', '<b>비어 있음</b><span>대화를 시작하면 여기에 쌓입니다.</span>')); return; }
+  if (!S.sessions.length) { g.appendChild(el('div', 'lib-empty', '아직 저장된 작업이 없습니다. 대화를 시작하면 여기에 쌓입니다.')); return; }
   S.sessions.forEach(s => {
-    const c = el('div', 'lib-card', `<b>${escapeHtml(s.title)}</b><span>${new Date(s.at).toLocaleString('ko-KR')} · 메시지 ${s.messages.length}</span>`);
-    c.style.cursor = 'pointer';
+    const c = el('button', 'lib-card', `<b>${ESC(s.title)}</b><span>${new Date(s.at).toLocaleString('ko-KR')} · 메시지 ${s.messages.length}</span>`);
     c.addEventListener('click', () => loadSession(s.id));
     g.appendChild(c);
   });
@@ -148,39 +179,35 @@ input.addEventListener('keydown', e => {
 $('send').addEventListener('click', (e) => { e.preventDefault(); send(); });
 $('composer').addEventListener('submit', (e) => { e.preventDefault(); send(); });
 document.querySelectorAll('[data-fill]').forEach(c => c.addEventListener('click', () => {
-  if (c.dataset.fill.includes('영상')) enableVideo();
+  if (/영상/.test(c.dataset.fill)) enableVideo();
   input.value = c.dataset.fill; autoGrow(); input.focus();
 }));
+$('videoBtn').addEventListener('click', () => { S.mode === 'video' ? disableVideo() : enableVideo(); input.focus(); });
 
 /* ─────────────── model / level pickers ─────────────── */
-const FALLBACK_MODELS = [
-  {id: 'openrouter/free', name: '무료 자동 선택'},
-  {name: 'Gemini 3.5 Flash-Lite · 초고속', id: 'gemini/gemini-3.5-flash-lite:free'},
-  {name: 'GPT-OSS 120B · Groq', id: 'groq/gpt-oss-120b:free'},
-];
 function setModels(list) {
   const box = $('modelList');
   if (!list.length) return;
   box.innerHTML = '';
-  const models = list.slice(0, 40);
-  models.forEach(m => {
-    const b = el('button', 'opt', `${escapeHtml(m.name || m.id)}${m.id === S.model ? '<span class="tick">✓</span>' : ''}`);
+  list.slice(0, 40).forEach(m => {
+    const on = m.id === S.model;
+    const b = el('button', 'opt' + (on ? ' is-on' : ''), `${ESC(m.name || m.id)}${on ? '<span class="tick">✓</span>' : ''}`);
     b.type = 'button';
     b.addEventListener('click', () => {
       S.model = m.id; S.modelName = m.name || m.id;
       $('modelName').textContent = S.modelName;
-      closeSheets();
-      setModels(list);
+      closeSheets(); setModels(list);
     });
     box.appendChild(b);
   });
 }
-const LEVELS = ['즉답', '빠름', '보통', '깊게', '최대'];
+const LEVELS = [['즉답', '가장 짧게'], ['빠름', '짧게'], ['보통', '기본'], ['깊게', '추론 많이'], ['최대', '최대 추론']];
 function buildLevels() {
   const box = $('levelList');
   box.innerHTML = '';
-  LEVELS.forEach((name, i) => {
-    const b = el('button', 'opt', `${name}<small>${['가장 짧게', '짧게', '기본', '추론 많이', '최대 추론'][i]}</small>${i + 1 === S.level ? '<span class="tick">✓</span>' : ''}`);
+  LEVELS.forEach(([name, hint], i) => {
+    const on = i + 1 === S.level;
+    const b = el('button', 'opt' + (on ? ' is-on' : ''), `${name}${on ? '<span class="tick">✓</span>' : `<small>${hint}</small>`}`);
     b.type = 'button';
     b.addEventListener('click', () => { S.level = i + 1; $('levelName').textContent = name; closeSheets(); buildLevels(); });
     box.appendChild(b);
@@ -193,62 +220,113 @@ document.querySelectorAll('[data-close-sheet]').forEach(b => b.addEventListener(
 function closeSheets() { $('modelSheet').hidden = true; $('levelSheet').hidden = true; }
 [$('modelSheet'), $('levelSheet')].forEach(s => s.addEventListener('click', e => { if (e.target === s) closeSheets(); }));
 
-/* ─────────────── video mode ─────────────── */
-function enableVideo(seconds = 10) {
-  S.mode = 'video'; S.videoSeconds = seconds;
+/* ─────────────── video options ─────────────── */
+function estimate(seconds, resolution) {
+  return Math.round(16 + seconds * (FACTOR[resolution] || 2.3));
+}
+function fmtDuration(sec) {
+  if (sec < 60) return `${sec}초`;
+  const m = Math.floor(sec / 60), s = sec % 60;
+  return s ? `${m}분 ${s}초` : `${m}분`;
+}
+function buildChips() {
+  const dur = (box, small) => {
+    box.innerHTML = '';
+    DURATIONS.forEach(s => {
+      const b = el('button', 'chip' + (s === S.seconds ? ' is-on' : ''), `${s}초`);
+      b.type = 'button'; b.dataset.sec = s;
+      b.setAttribute('aria-pressed', s === S.seconds ? 'true' : 'false');
+      b.addEventListener('click', () => { S.seconds = s; syncChips(); });
+      box.appendChild(b);
+    });
+  };
+  const res = (box) => {
+    box.innerHTML = '';
+    RESOLUTIONS.forEach(r => {
+      const b = el('button', 'chip' + (r.id === S.resolution ? ' is-on' : ''), `${r.label}<small>${r.short}</small>`);
+      b.type = 'button'; b.dataset.res = r.id;
+      b.setAttribute('aria-pressed', r.id === S.resolution ? 'true' : 'false');
+      b.addEventListener('click', () => { S.resolution = r.id; syncChips(); });
+      box.appendChild(b);
+    });
+  };
+  dur($('durChips')); dur($('modeDurChips'));
+  res($('resChips')); res($('modeResChips'));
+}
+function syncChips() {
+  document.querySelectorAll('.chip[data-sec]').forEach(c => {
+    const on = Number(c.dataset.sec) === S.seconds;
+    c.classList.toggle('is-on', on); c.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+  document.querySelectorAll('.chip[data-res]').forEach(c => {
+    const on = c.dataset.res === S.resolution;
+    c.classList.toggle('is-on', on); c.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+  $('estText').textContent = `예상 ${fmtDuration(estimate(S.seconds, S.resolution))}`;
+}
+buildChips(); syncChips();
+
+function enableVideo() {
+  S.mode = 'video';
   $('modeBar').hidden = false;
-  $('modeHint').textContent = `길이 ${seconds}초`;
-  input.placeholder = '영상을 설명하세요... (예: 노을 지는 바다 위를 나는 드론 샷)';
+  $('videoBtn').classList.add('is-on');
+  input.placeholder = '영상을 설명하세요 — 예: 노을 지는 바다 위를 나는 드론 샷';
   closeSidebar();
+  setTimeout(() => input.focus(), 60);
 }
 function disableVideo(silent) {
   S.mode = null;
   $('modeBar').hidden = true;
+  $('videoBtn').classList.remove('is-on');
   input.placeholder = '메시지 쓰기...';
   if (!silent) toast('동영상 모드를 껐습니다');
 }
 $('modeClear').addEventListener('click', () => disableVideo());
-$('modeChip').addEventListener('click', (e) => {
-  if (e.target.id === 'modeClear') return;
-  const opts = [5, 10, 15, 30, 60];
-  const next = opts[(opts.indexOf(S.videoSeconds) + 1) % opts.length];
-  S.videoSeconds = next;
-  $('modeHint').textContent = `길이 ${next}초`;
-});
+
+async function loadQuota() {
+  try {
+    const r = await fetch('/api/video/quota', {cache: 'no-store'});
+    if (!r.ok) throw 0;
+    const q = await r.json();
+    S.quota = q;
+    $('quotaText').textContent = `이번 달 ${q.used ?? '–'}/${q.cap ?? '–'}`;
+  } catch { $('quotaText').textContent = '한도 확인 불가'; }
+}
 
 /* ─────────────── chat ─────────────── */
-function escapeHtml(s) { return String(s).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39'}[c])); }
-
 function mdLite(text) {
-  let s = escapeHtml(text);
-  s = s.replace(/```([\s\S]*?)```/g, (_, code) => `<pre><code>${code.replace(/^\n/, '')}</code></pre>`);
+  let s = ESC(text);
+  s = s.replace(/```([a-zA-Z0-9+#-]*)\n?([\s\S]*?)```/g, (_, lang, code) =>
+    `<pre data-lang="${lang || 'code'}"><code>${code.replace(/^\n/, '')}</code></pre>`);
   s = s.replace(/`([^`\n]+)`/g, '<code>$1</code>');
   s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
   s = s.replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
-  s = s.replace(/(^|\n)(?:[-•] )(.+)/g, (_, br, line) => `${br}<li>${line}</li>`);
-  s = s.replace(/(<li>[\s\S]*?<\/li>)(?!\s*<li>)/g, m => `<ul>${m}</ul>`);
+  s = s.replace(/(^|\n)((?:[-•] [^\n]*(?:\n|$))+)/g, (_, br, block) => {
+    const items = block.trim().split('\n').map(l => `<li>${l.replace(/^[-•] /, '')}</li>`).join('');
+    return `${br}<ul>${items}</ul>\n`;
+  });
+  s = s.replace(/^### (.+)$/gm, '<h3>$1</h3>').replace(/^## (.+)$/gm, '<h2>$1</h2>');
   s = s.split(/\n{2,}/).map(p => /^<(ul|pre|h\d)/.test(p.trim()) ? p : `<p>${p.replace(/\n/g, '<br>')}</p>`).join('');
   return s;
 }
-
 function scrollDown() { const t = $('timeline'); t.scrollTop = t.scrollHeight; }
-
 function thread() {
   let t = $('timeline').querySelector('.thread');
   if (!t) { t = el('div', 'thread'); $('timeline').appendChild(t); }
   return t;
 }
-
 function addBubble(role, text, opts = {}) {
   if (S.view !== 'chat') setView('chat', {closeSide: false});
   const wrap = el('div', 'msg ' + (role === 'user' ? 'user' : 'ai'));
   if (opts.thinking) {
     const th = el('div', 'think');
-    th.innerHTML = `<button class="think-btn" type="button"><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>사고 과정</button><div class="think-body"><div><p>${escapeHtml(opts.thinking)}</p></div></div>`;
+    th.innerHTML = `<button class="think-btn" type="button"><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>사고 과정</button>
+      <div class="think-body"><div><p></p></div></div>`;
+    th.querySelector('p').textContent = opts.thinking;
     th.querySelector('.think-btn').addEventListener('click', () => th.classList.toggle('open'));
     wrap.appendChild(th);
   }
-  wrap.appendChild(el('div', 'bubble', role === 'user' ? escapeHtml(text).replace(/\n/g, '<br>') : mdLite(text)));
+  wrap.appendChild(el('div', 'bubble', role === 'user' ? ESC(text).replace(/\n/g, '<br>') : mdLite(text)));
   if (role === 'ai') {
     const acts = el('div', 'msg-actions');
     const copy = el('button', 'mini-btn', '복사');
@@ -264,7 +342,7 @@ function addBubble(role, text, opts = {}) {
 async function send() {
   const text = input.value.trim();
   if (!text || S.busy) return;
-  if (S.mode === 'video') { input.value = ''; autoGrow(); return startVideo(text); }
+  if (S.mode === 'video') { input.value = ''; autoGrow(); return startVideo(text, {inChat: true}); }
   if (looksLikeCampaign(text)) { input.value = ''; autoGrow(); return startCampaign(text); }
 
   input.value = ''; autoGrow();
@@ -291,7 +369,6 @@ async function send() {
     const dec = new TextDecoder();
     let buf = '';
     answer = '';
-    bubble.innerHTML = '<span class="typing"><i></i><i></i><i></i></span>';
 
     while (true) {
       const {value, done} = await reader.read();
@@ -304,12 +381,13 @@ async function send() {
         if (!line) continue;
         let ev; try { ev = JSON.parse(line.slice(5).trim()); } catch { continue; }
         if (ev.job) S.jobId = ev.job;
-        if (ev.sources) { sources = ev.sources; }
+        if (ev.sources) sources = ev.sources;
         if (ev.thinking) {
           thinking.text += ev.thinking;
           if (!thinking.node) {
             thinking.node = el('div', 'think');
-            thinking.node.innerHTML = `<button class="think-btn" type="button"><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg><span>사고 중…</span></button><div class="think-body"><div><p></p></div></div>`;
+            thinking.node.innerHTML = `<button class="think-btn" type="button"><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg><span>생각하는 중…</span></button>
+              <div class="think-body"><div><p></p></div></div>`;
             thinking.node.querySelector('.think-btn').addEventListener('click', () => thinking.node.classList.toggle('open'));
             aiWrap.insertBefore(thinking.node, aiWrap.firstChild);
           }
@@ -332,7 +410,7 @@ async function send() {
     if (sources.length) {
       const src = el('div', 'sources');
       sources.forEach(s => {
-        const a = el('a', 'source', `<i></i>${escapeHtml(s.title)}`);
+        const a = el('a', 'source', `<i></i><span>${ESC(s.title)}</span>`);
         a.href = s.url; a.target = '_blank'; a.rel = 'noopener';
         src.appendChild(a);
       });
@@ -360,64 +438,211 @@ async function send() {
 function setBusy(v) {
   S.busy = v;
   $('send').disabled = v;
-  $('send').classList.toggle('busy', v);
+  $('videoGo').disabled = v;
 }
 
-/* ─────────────── video ─────────────── */
+/* ─────────────── video pipeline ─────────────── */
 function looksLikeCampaign(t) { return /(체험단|리뷰노트|클라우드리뷰|모단)/.test(t) && /(찾|신청|스캔|모아|골라)/.test(t); }
 
-async function startVideo(prompt) {
-  addBubble('user', prompt);
-  const card = el('div', 'card');
-  card.innerHTML = `<div class="card-head"><i class="dot"></i>영상 생성 중 · ${S.videoSeconds}초</div>
-    <div class="progress"><i style="width:6%"></i></div>
-    <div class="card-note">장면을 영어 프롬프트로 다듬고 있습니다…</div>`;
-  thread().appendChild(card);
-  scrollDown();
-  setBusy(true);
-  try {
-    const r = await fetch('/api/video', {
-      method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({prompt}),
-    });
+async function postVideo(prompt) {
+  const bodies = [
+    {prompt, seconds: S.seconds, duration: S.seconds, resolution: S.resolution},
+    {prompt, seconds: S.seconds, resolution: S.resolution},
+    {prompt},
+  ];
+  let last = null;
+  for (const body of bodies) {
+    const r = await fetch('/api/video', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
     const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(j.detail || r.status);
-    pollVideo(j.id, card);
+    if (r.ok) return j;
+    last = {status: r.status, detail: j.detail || j.error || String(r.status)};
+    if (r.status !== 422 && r.status !== 400) break;
+  }
+  const err = new Error(last?.detail || 'invalid_request'); err.status = last?.status; throw err;
+}
+
+function buildVideoCard(prompt) {
+  const card = el('div', 'card');
+  card.innerHTML = `
+    <div class="card-head"><i class="dot"></i>영상 생성 중<span class="spacer"></span><b class="pct">0%</b></div>
+    <div class="stages">${STAGES.map((st, i) => `<div class="stage-step${i === 0 ? ' on' : ''}" data-stage="${st.key}"><span class="sd"></span><span>${st.label}</span>${i < STAGES.length - 1 ? '<i class="line"></i>' : ''}</div>`).join('')}</div>
+    <div class="progress"><i style="width:4%"></i></div>
+    <div class="card-note">요청 · ${S.seconds}초 · ${S.resolution}</div>
+    <div class="card-meta"><span>경과 <b class="elapsed">0:00</b></span><span>남은 시간 <b class="eta">–</b></span><span class="q"></span></div>`;
+  return card;
+}
+
+function stageIndex(stage) {
+  if (!stage) return -1;
+  const s = String(stage).toLowerCase();
+  if (/story|prompt|plan|queue/.test(s)) return 0;
+  if (/render|scene|video|i2v|frame/.test(s)) return 1;
+  if (/upscale|compose|audio|mix|concat/.test(s)) return 2;
+  if (/encode|mp4|finish|done/.test(s)) return 3;
+  return -1;
+}
+
+async function startVideo(prompt, opts = {}) {
+  const inChat = !!opts.inChat;
+  if (!prompt.trim()) { toast('영상을 설명해 주세요'); return; }
+  let card;
+  if (inChat) {
+    addBubble('user', prompt);
+    card = buildVideoCard(prompt);
+    thread().appendChild(card);
+    scrollDown();
+  } else {
+    card = buildVideoCard(prompt);
+    $('videoStage').innerHTML = '';
+    $('videoStage').appendChild(card);
+    card.scrollIntoView({block: 'nearest', behavior: 'smooth'});
+  }
+  setBusy(true);
+  const started = Date.now();
+
+  const bar = card.querySelector('.progress i');
+  const note = card.querySelector('.card-note');
+  const pct = card.querySelector('.pct');
+  const elapsedEl = card.querySelector('.elapsed');
+  const etaEl = card.querySelector('.eta');
+  const qEl = card.querySelector('.q');
+  let stageNow = -1;
+
+  const totalEst = estimate(S.seconds, S.resolution);
+  const tick = setInterval(() => {
+    const sec = Math.floor((Date.now() - started) / 1000);
+    elapsedEl.textContent = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+    const left = Math.max(0, totalEst - sec);
+    etaEl.textContent = left ? `약 ${fmtDuration(left)}` : '마무리 중';
+    const p = Math.min(96, Math.max(4, sec / totalEst * 100));
+    if (p > parseFloat(bar.style.width || '0')) { bar.style.width = p + '%'; pct.textContent = Math.round(p) + '%'; }
+    if (!card.dataset.stage) {
+      const idx = Math.min(3, Math.floor(p / 26));
+      if (idx !== stageNow) {
+        stageNow = idx;
+        card.querySelectorAll('.stage-step').forEach((n, i) => n.classList.toggle('on', i <= idx));
+      }
+    }
+  }, 1000);
+
+  try {
+    const j = await postVideo(prompt);
+    if (!j.id) throw new Error(j.detail || 'invalid_request');
+    pollVideo(j.id, card, {started, tick, totalEst, prompt});
   } catch (e) {
+    clearInterval(tick);
     const d = String(e.message || e);
-    const msg = d === 'not_configured' ? '영상 엔진이 아직 연결되지 않았습니다.' : d === 'monthly_cap' ? '이번 달 영상 한도를 다 썼습니다.' : d === 'busy' ? '다른 영상이 생성 중입니다. 잠시 뒤 다시 시도해 주세요.' : '영상 요청을 시작하지 못했습니다.';
-    card.querySelector('.card-note').textContent = msg;
+    const map = {
+      not_configured: '영상 엔진이 아직 연결되지 않았습니다.',
+      monthly_cap: '이번 달 영상 한도를 다 썼습니다.',
+      busy: '다른 영상이 생성 중입니다. 잠시 뒤 다시 시도해 주세요.',
+      invalid_request: '요청 형식이 맞지 않습니다. 잠시 뒤 다시 시도해 주세요.',
+      unauthorized: '영상 엔진 인증에 실패했습니다. 관리자 패치가 필요합니다.',
+      bad_pass: '영상 엔진이 아직 잠겨 있습니다(소유자 인증).',
+    };
+    note.textContent = map[d] || `영상 요청을 시작하지 못했습니다 (${d}).`;
     card.querySelector('.progress i').style.width = '0%';
+    pct.textContent = '–';
     setBusy(false);
   }
 }
 
-async function pollVideo(id, card) {
+async function pollVideo(id, card, ctx) {
+  const {started, tick, totalEst, prompt} = ctx;
   const bar = card.querySelector('.progress i');
   const note = card.querySelector('.card-note');
-  let p = 8;
-  const tick = setInterval(() => { p = Math.min(92, p + (p < 40 ? 4 : p < 70 ? 2 : .8)); bar.style.width = p + '%'; }, 1400);
-  const started = Date.now();
-  while (Date.now() - started < 12 * 60 * 1000) {
+  const pct = card.querySelector('.pct');
+  const etaEl = card.querySelector('.eta');
+  const deadline = Date.now() + 20 * 60 * 1000;
+
+  while (Date.now() < deadline) {
     await new Promise(r => setTimeout(r, 2500));
     try {
       const r = await fetch(`/api/video/${id}`, {cache: 'no-store'});
       const j = await r.json();
-      if (j.state === 'done' || j.state === 'ready' || j.video_url) {
-        clearInterval(tick); bar.style.width = '100%';
-        card.innerHTML = `<div class="card-head"><i class="dot" style="background:var(--ok)"></i>영상 완성</div>
-          <video controls playsinline src="${j.video_url || `/api/video/${id}.mp4`}"></video>
-          <div class="card-actions"><a class="btn-mini" download href="${j.video_url || `/api/video/${id}.mp4`}">다운로드</a></div>`;
-        setBusy(false); scrollDown(); return;
+      if (j.state === 'error' || j.error) {
+        clearInterval(tick);
+        note.textContent = '생성에 실패했습니다: ' + (j.error || '알 수 없는 오류');
+        pct.textContent = '실패';
+        setBusy(false); return;
       }
-      if (j.state === 'error' || j.error) { clearInterval(tick); note.textContent = '생성에 실패했습니다: ' + (j.error || '알 수 없는 오류'); setBusy(false); return; }
-      if (j.state) note.textContent = `상태: ${j.state} · 보통 1~3분 걸립니다`;
-    } catch {}
+      if (j.state === 'done' || j.state === 'ready' || j.video_url) {
+        clearInterval(tick);
+        bar.style.width = '100%'; pct.textContent = '100%';
+        card.querySelectorAll('.stage-step').forEach(n => n.classList.add('on'));
+        const url = j.video_url || `/api/video/${id}.mp4`;
+        renderVideoDone(card, url, {prompt, id, j});
+        setBusy(false); return;
+      }
+
+      // real progress if the backend reports it, otherwise the time estimate
+      let p = 0;
+      if (typeof j.progress === 'number') p = j.progress <= 1 ? j.progress * 100 : j.progress;
+      const elapsed = (Date.now() - started) / 1000;
+      p = Math.max(p, Math.min(94, elapsed / totalEst * 100));
+      if (p > 0) { bar.style.width = p + '%'; pct.textContent = Math.round(p) + '%'; }
+
+      const idx = stageIndex(j.stage);
+      if (idx >= 0) {
+        card.dataset.stage = '1';
+        card.querySelectorAll('.stage-step').forEach((n, i) => n.classList.toggle('on', i <= idx));
+      }
+      if (j.eta_sec || j.eta_seconds) etaEl.textContent = `약 ${fmtDuration(Math.round(j.eta_sec || j.eta_seconds))}`;
+      if (j.stage_label) note.textContent = j.stage_label;
+      else if (j.stage) note.textContent = `단계 · ${j.stage}`;
+      else note.textContent = `요청 · ${S.seconds}초 · ${S.resolution}`;
+    } catch { /* keep polling */ }
   }
   clearInterval(tick);
-  note.textContent = '시간이 오래 걸리고 있습니다. 잠시 뒤 확인해 주세요.';
+  note.textContent = '시간이 오래 걸리고 있습니다. 잠시 뒤 다시 확인해 주세요.';
   setBusy(false);
 }
+
+function renderVideoDone(card, url, {prompt, id, j}) {
+  const wrap = el('div', 'vid-wrap');
+  const v = document.createElement('video');
+  v.controls = true; v.playsInline = true; v.preload = 'metadata'; v.src = url;
+  wrap.appendChild(v);
+
+  const meta = [];
+  meta.push(`<span>요청 ${S.seconds}초 · ${S.resolution}</span>`);
+  if (j?.duration) meta.push(`<span>실제 ${Number(j.duration).toFixed(1)}초</span>`);
+  if (j?.resolution) meta.push(`<span>${j.resolution}</span>`);
+  if (j?.bytes) meta.push(`<span>${(j.bytes / 1048576).toFixed(1)}MB</span>`);
+
+  card.innerHTML = `<div class="card-head"><i class="dot" style="background:var(--ok)"></i>영상 완성<span class="spacer"></span><small style="color:var(--faint);font-weight:450">${ESC(prompt).slice(0, 38)}</small></div>
+    <div class="vc-meta" style="margin:0 0 10px"></div>
+    <div class="card-actions"><a class="btn-mini" download href="${url}">MP4 다운로드</a><button class="btn-mini" type="button" data-again>다시 만들기</button></div>`;
+  card.querySelector('.vc-meta').innerHTML = meta.join('');
+  card.insertBefore(wrap, card.querySelector('.card-actions'));
+
+  v.addEventListener('loadedmetadata', () => {
+    const dur = Math.round(v.duration * 10) / 10;
+    const m = `<span>${v.videoWidth}×${v.videoHeight}</span><span>${dur}초</span>`;
+    card.querySelector('.vc-meta').innerHTML += m;
+    if (S.seconds >= 5 && dur < S.seconds - 1.5) {
+      const warn = el('div', 'card-note', `요청한 ${S.seconds}초보다 짧은 ${dur}초로 만들어졌습니다. 영상 엔진 수리가 진행 중입니다.`);
+      warn.style.marginTop = '8px'; warn.style.color = 'var(--warn)';
+      card.appendChild(warn);
+    }
+  });
+  card.querySelector('[data-again]')?.addEventListener('click', () => {
+    $('videoPrompt').value = prompt;
+    setView('video');
+    $('videoGo').click();
+  });
+  if (S.view === 'video') card.scrollIntoView({block: 'nearest', behavior: 'smooth'});
+  else scrollDown();
+}
+
+$('videoGo').addEventListener('click', () => {
+  const prompt = $('videoPrompt').value.trim();
+  if (!prompt) { $('videoPrompt').focus(); toast('프롬프트를 먼저 적어 주세요'); return; }
+  startVideo(prompt, {inChat: false});
+});
+$('videoPrompt').addEventListener('keydown', e => {
+  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); $('videoGo').click(); }
+});
 
 /* ─────────────── campaigns ─────────────── */
 function startCampaignPrompt() {
@@ -443,26 +668,22 @@ async function startCampaign(text) {
       if (d.state === 'error') throw new Error(d.error || 'scan_failed');
       card.querySelector('.card-note').textContent = (d.sites || []).map(s => `${s.name} ${s.state}${s.count ? ' ' + s.count : ''}`).join(' · ') || '읽는 중…';
     }
-  } catch (e) {
+  } catch {
     card.querySelector('.card-note').textContent = '스캔을 마치지 못했습니다. 잠시 뒤 다시 시도해 주세요.';
   }
 }
 function renderCampaign(card, d) {
   const items = (d.items || []).slice(0, 6);
   card.innerHTML = `<div class="card-head"><i class="dot" style="background:var(--ok)"></i>체험단 ${d.items?.length || 0}건</div>
-    ${items.map(it => `<div style="padding:7px 0;border-top:1px solid var(--line-soft)"><div style="font-size:13px">${escapeHtml(it.title || '제목 없음')}</div><div class="card-note">${escapeHtml(it.site || '')} ${it.value ? '· ' + escapeHtml(String(it.value)) : ''}</div></div>`).join('')}
-    <div class="card-note" style="margin-top:8px">${escapeHtml(d.summary || '신청은 대화로 이어서 지시해 주세요.')}</div>`;
+    ${items.map(it => `<div style="padding:8px 0;border-top:1px solid var(--line-2)"><div style="font-size:13px">${ESC(it.title || '제목 없음')}</div><div class="card-note">${ESC(it.site || '')}${it.value ? ' · ' + ESC(String(it.value)) : ''}</div></div>`).join('')}
+    <div class="card-note" style="margin-top:9px">${ESC(d.summary || '신청은 대화로 이어서 지시해 주세요.')}</div>`;
   scrollDown();
 }
 
 /* ─────────────── diagnostics ─────────────── */
 const CHECKS = [
-  ['server', '서버·파드'],
-  ['models', '모델 풀'],
-  ['chat', '채팅 경로'],
-  ['video', '영상 파이프라인'],
-  ['gateway', '분산 게이트웨이'],
-  ['storage', '스토리지·백업'],
+  ['server', '서버·파드'], ['models', '모델 풀'], ['chat', '채팅 경로'],
+  ['video', '영상 파이프라인'], ['gateway', '분산 게이트웨이'], ['storage', '스토리지·백업'],
 ];
 function openDiag() { $('diagModal').hidden = false; }
 $('diagClose').addEventListener('click', () => { $('diagModal').hidden = true; });
@@ -489,11 +710,14 @@ async function runDiag() {
   $('diagRing').style.setProperty('--p', 0);
   $('diagRing').querySelector('span').textContent = '…';
   $('diagTitle').textContent = '실측 점검 중';
-  $('diagSub').textContent = '서버·모델·영상·게이트웨이를 지금 상태로 확인합니다.';
+  $('diagSub').textContent = '서버 · 모델 · 영상 · 게이트웨이를 지금 상태로 확인합니다.';
   CHECKS.forEach(([k, n]) => diagRow(k, n, 'run', '확인 중…', 0));
 
   try {
-    const r = await fetch('/api/diagnostics/full', {cache: 'no-store'});
+    const heal = $('diagHeal').checked;
+    const r = heal
+      ? await fetch('/api/diagnostics/run', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({heal: true})})
+      : await fetch('/api/diagnostics/full', {cache: 'no-store'});
     if (!r.ok) throw new Error(r.status);
     const d = await r.json();
     (d.checks || []).forEach(c => diagRow(c.key, c.name || c.key, c.state, c.detail, c.ms));
@@ -507,8 +731,7 @@ async function runDiag() {
     $('diagTitle').textContent = bad ? `${bad}개 오류 · ${warn}개 경고` : warn ? `${warn}개 경고` : '모두 정상';
     $('diagSub').textContent = `점검 ${total}개 · 정상 ${ok} · ${new Date(d.at || Date.now()).toLocaleTimeString('ko-KR')} 기준`;
     if (d.healed?.length) toast('자동 복구: ' + d.healed.join(', '));
-  } catch (e) {
-    (d => d)(null);
+  } catch {
     CHECKS.forEach(([k, n]) => diagRow(k, n, 'bad', '점검 서버에 연결하지 못했습니다', 0));
     $('diagTitle').textContent = '점검 서버 연결 실패';
     $('diagSub').textContent = '진단 API(/api/diagnostics/full)가 응답하지 않습니다.';
@@ -527,6 +750,5 @@ function toast(msg) {
   toastTimer = setTimeout(() => { t.hidden = true; }, 2600);
 }
 
-/* expose for our own diagnostics deep-link */
-window.__openbot = {setView, openDiag, runDiag};
-if (location.hash === '#status') { setTimeout(() => { openDiag(); }, 400); }
+window.__openbot = {setView, openDiag, runDiag, addBubble, S};
+if (location.hash === '#status') setTimeout(openDiag, 400);
