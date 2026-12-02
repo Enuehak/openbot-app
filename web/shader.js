@@ -103,8 +103,8 @@ void main(){
 
     // lighting: near the sun = warm rim, away = cool shadowed underside
     float sunProx = exp(-distance(uv * vec2(1., 1.25), sunPos * vec2(1., 1.25)) * 2.1);
-    vec3 cloudShade = mix(vec3(.085, .075, .115), vec3(.30, .20, .26), sunProx);
-    vec3 cloudLit   = mix(vec3(.52, .34, .34), vec3(1.60, 1.06, .72), sunProx);
+    vec3 cloudShade = mix(vec3(.055, .050, .085), vec3(.24, .15, .21), sunProx);
+    vec3 cloudLit   = mix(vec3(.62, .40, .38), vec3(1.85, 1.20, .78), sunProx);
     light = sunProx;
     vec3 cloudCol = mix(cloudShade, cloudLit, smoothstep(.35, .95, density) * (.45 + .55 * sunProx));
     cloudCol += vec3(1.0, .72, .5) * core * sunProx * .55;
@@ -112,7 +112,17 @@ void main(){
     // far cloud bank sits lower and fades into haze
     float fade = smoothstep(-.16, .30, p.y) * (1. - smoothstep(.55, .92, p.y) * .55);
     sky = mix(sky, cloudCol, edge * fade * .96);
-    sky += vec3(1.0, .80, .60) * core * fade * .10;
+    sky += vec3(1.0, .80, .60) * core * fade * .05;
+  }
+
+  // ── light shafts from the sun ───────────────────────────
+  {
+    float ang = atan(p.y - sunY, p.x - sunPos.x);
+    float n1 = vnoise(vec2(ang * 9.0, uTime * .035));
+    float n2 = vnoise(vec2(ang * 21.0 - uTime * .02, 3.7));
+    float shafts = pow(clamp(n1 * .65 + n2 * .45, 0., 1.), 3.2);
+    float reach = exp(-dSun * .85) * smoothstep(-.55, .35, p.y);
+    sky += vec3(1.0, .66, .36) * shafts * reach * .55;
   }
 
   // ── horizon ridge (dark pine silhouettes) ──────────────
