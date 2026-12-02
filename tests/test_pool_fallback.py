@@ -38,7 +38,7 @@ calls = []
 
 
 def fake_attempt_factory(fail_prefixes, ok_model="nvidia/nemotron-3-ultra-550b-a55b:free"):
-    async def attempt(model, request, sources, now, state):
+    async def attempt(model, request, sources, now, state, known=None):
         calls.append(model)
         for prefix, code, detail in fail_prefixes:
             if model.startswith(prefix):
@@ -84,8 +84,8 @@ check("429 폴백 → 200", r.status_code == 200, str(r.status_code))
 data = r.json()
 check("폴백된 모델이 응답에 표시", data.get("model") == "nvidia/nemotron-3-ultra-550b-a55b:free", str(data))
 check("제공사 표시", data.get("provider") == "OpenRouter", str(data.get("provider")))
-check("시도 순서 = 자동→super-vl→ultra", calls[:3] == ["openrouter/free", "nvidia/nemotron-3.5-super-vl:free",
-                                                      "nvidia/nemotron-3-ultra-550b-a55b:free"], str(calls[:3]))
+check("시도 순서 = 자동→super-vl→Groq(제공사 교차)", calls[:3] == ["openrouter/free", "nvidia/nemotron-3.5-super-vl:free",
+                                                            "groq/gpt-oss-20b:free"], str(calls[:4]))
 check("429 모델 쿨다운 기록", pool.HEALTH["openrouter/free"]["cooldown_until"] > time.time(), str(pool.HEALTH["openrouter/free"]))
 check("쿨다운 사유", "daily_limit" in pool.HEALTH["openrouter/free"]["reason"], pool.HEALTH["openrouter/free"]["reason"])
 
@@ -94,8 +94,22 @@ calls.clear()
 r = client.post("/api/free/chat", json=body())
 check("쿨다운 모델 건너뜀", "openrouter/free" not in calls, str(calls[:3]))
 
-# 3) 스트리밍도 폴백되고 meta 이벤트로 모델을 알린다
+# 2b) OpenRouter 무료 한도가 전부 차면 Groq/Gemini 로 즉시 넘어간다
+pool.HEALTH.clear()
+for m in ["nvidia/nemotron-3.5-super-vl:free", "nvidia/nemotron-3-ultra-550b-a55b:free", "zz/other:free"]:
+    pool.note_failure(m, 429, "daily_limit")
 calls.clear()
+free_router.attempt = fake_attempt_factory([], ok_model="groq/gpt-oss-20b:free")
+r = client.post("/api/free/chat", json=body())
+check("OpenRouter 전멸 → Groq 폴백", r.status_code == 200 and r.json().get("model") == "groq/gpt-oss-20b:free",
+      str(r.json())[:160] + " " + str(calls[:3]))
+pool.HEALTH.clear()
+
+# 3) 스트리밍도 폴백되고 meta 이벤트로 모델을 알린다
+pool.HEALTH.clear()
+calls.clear()
+free_router.attempt = fake_attempt_factory([("openrouter/free", 429, "daily_limit"),
+                                            ("nvidia/nemotron-3.5-super-vl", 429, "upstream_busy")])
 r = client.post("/api/free/chat", json=body(stream=True))
 check("스트리밍 200", r.status_code == 200, str(r.status_code))
 text = r.text

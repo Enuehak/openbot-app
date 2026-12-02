@@ -41,7 +41,7 @@ AUTO = "openrouter/free"
 
 COOLDOWN_RATE = 90          # 429: 90초부터 지수 백오프
 COOLDOWN_MAX = 1800
-COOLDOWN_SOFT = 60          # 5xx/타임아웃
+COOLDOWN_SOFT = 15          # 5xx/타임아웃 첫 실패는 짧게, 연속이면 늘어난다
 HARD_CODES = {"401", "402", "403", "404", "410", "model_removed", "not_configured"}
 PRUNE_AFTER_HARD = 2        # 같은 하드 실패 2회 연속이면 목록에서 제거
 PRUNE_AFTER_SOFT = 4        # 5xx/타임아웃 4회 연속이면 격리
@@ -191,7 +191,7 @@ def note_failure(model: str, code: int, detail: str = "", retry_after: float = 0
         RECENT.append({"at": int(now), "model": model, "action": "자동 삭제",
                        "detail": "%s (%d회 연속)" % (tag, h["fails"])})
     else:
-        h["cooldown_until"] = now + COOLDOWN_SOFT * h["fails"]
+        h["cooldown_until"] = now + min(COOLDOWN_SOFT * (2 ** max(0, h["fails"] - 1)), 300)
     _save()
 
 
@@ -246,30 +246,37 @@ def expire_cooldowns(now: float | None = None) -> list[str]:
 
 
 def chain(requested: str, level: int = 3, catalog: list[str] | tuple[str, ...] = (), now: float | None = None) -> list[str]:
-    """시도 순서. 명시 선택 → 실측 순위 → 나머지 카탈로그 → 다른 제공사 → 자동 선택."""
+    """시도 순서 — 제공사를 섞어 둔다.
+
+    OpenRouter 무료 한도가 하루치 다 차면 OpenRouter 후보가 전부 429 가 되므로,
+    한 제공사 후보만 연달아 넣지 않고 Groq/Gemini 를 앞쪽에 끼워 넣는다.
+
+        선택한 모델 → OpenRouter 1순위 → Groq 상위 2 → OpenRouter 2~3순위
+        → Gemini → 나머지 OpenRouter → 무료 자동 선택
+    """
     now = now if now is not None else time.time()
-    seen, out = set(), []
+    out: list[str] = []
 
     def add(model: str) -> None:
-        if not model or model in seen:
-            return
-        if not configured(model):
-            return
-        if not available(model, now):
-            return
-        seen.add(model)
-        out.append(model)
+        model = model or ""
+        if model and model not in out and configured(model) and available(model, now):
+            out.append(model)
 
-    if requested != AUTO:
-        add(requested)
-    else:
-        add(AUTO)
-    for model in ORDER:
-        if not catalog or model in catalog:
-            add(model)
-    for model in sorted(catalog, key=rank):
+    add(requested if requested != AUTO else AUTO)
+    ors = [m for m in ORDER if (not catalog or m in catalog)]
+    ors += [m for m in sorted(catalog, key=rank) if m not in ORDER]
+    big = "groq/gpt-oss-120b:free" if level >= 3 else "groq/gpt-oss-20b:free"
+    small = "groq/gpt-oss-20b:free" if level >= 3 else "groq/qwen3.8-27b:free"
+    side = [big, small, "gemini/gemini-3.5-flash-lite:free", "gemini/gemini-3.5-flash:free"]
+    for model in ors[:1]:
         add(model)
-    for model in EXTRA_ORDER:
+    for model in side[:2]:
+        add(model)
+    for model in ors[1:3]:
+        add(model)
+    for model in side[2:]:
+        add(model)
+    for model in ors[3:]:
         add(model)
     add(AUTO)
     return out

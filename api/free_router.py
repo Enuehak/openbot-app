@@ -479,7 +479,7 @@ async def cancel(job_id: str):
     return {"stopped": bool(job)}
 
 
-async def attempt(model, request, sources, now, state):
+async def attempt(model, request, sources, now, state, known=None):
     """한 모델로 실제 전송. 실패하면 HTTPException 을 그대로 올려 폴백이 다음 모델을 고른다."""
     if model in GROQ:
         if not groq_key():
@@ -494,9 +494,12 @@ async def attempt(model, request, sources, now, state):
                           now, state, sources, model=model)
     if model != AUTO and not ID.fullmatch(model):
         raise HTTPException(400, "not_free")
-    entry = (await catalog.read())[0].get(model)
-    if not entry:
-        raise HTTPException(409, "model_removed")
+    entry = (known or {}).get(model)
+    if entry is None:
+        if model != AUTO:
+            raise HTTPException(409, "model_removed")
+        # 카탈로그를 못 받아도 '무료 자동 선택'은 OpenRouter 가 직접 고르므로 계속 쓴다.
+        entry = {"levels": True}
     key = pool.current_key("OPENROUTER")
     if not key:
         raise HTTPException(503, "not_configured")
@@ -559,13 +562,13 @@ async def chat(request: Chat):
             known = list((await catalog.read(display=True))[0])
         except HTTPException:
             known = list(catalog.items)
-        order = (pool.chain(request.model, request.level, known) or [request.model])[:6]
+        order = (pool.chain(request.model, request.level, known) or [request.model])[:8]
         last = None
         for model in order:
             if time.monotonic() - now > 100:
                 break
             try:
-                result = await attempt(model, request, sources, now, state)
+                result = await attempt(model, request, sources, now, state, known)
             except HTTPException as exc:
                 last = exc
                 pool.note_failure(model, exc.status_code, str(exc.detail), retry_after(exc))
