@@ -559,10 +559,10 @@ async def chat(request: Chat):
         else:
             sources = await wiki(content, 1.2 if request.level <= 2 else 2.5)
         try:
-            known = list((await catalog.read(display=True))[0])
+            known = dict((await catalog.read(display=True))[0])
         except HTTPException:
-            known = list(catalog.items)
-        order = (pool.chain(request.model, request.level, known) or [request.model])[:8]
+            known = dict(catalog.items)
+        order = (pool.chain(request.model, request.level, list(known)) or [request.model])[:8]
         last = None
         for model in order:
             if time.monotonic() - now > 100:

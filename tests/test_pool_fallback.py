@@ -39,6 +39,7 @@ calls = []
 
 def fake_attempt_factory(fail_prefixes, ok_model="nvidia/nemotron-3-ultra-550b-a55b:free"):
     async def attempt(model, request, sources, now, state, known=None):
+        assert isinstance(known, dict), "chat must pass the catalog as a dict (regression: list.get → 500)"
         calls.append(model)
         for prefix, code, detail in fail_prefixes:
             if model.startswith(prefix):
