@@ -59,25 +59,25 @@ void main(){
   float sunY = -.06 + .012 * sin(uTime * .07);
 
   // ── sky ────────────────────────────────────────────────
-  vec3 zenith  = vec3(.035, .042, .075);
-  vec3 high    = vec3(.105, .098, .165);
-  vec3 mid     = vec3(.42, .24, .30);
-  vec3 low     = vec3(.95, .58, .42);
+  vec3 zenith  = vec3(.012, .015, .030);
+  vec3 high    = vec3(.055, .050, .095);
+  vec3 mid     = vec3(.30, .155, .205);
+  vec3 low     = vec3(.92, .50, .34);
   vec3 ground  = vec3(.16, .105, .12);
 
   float t = clamp((p.y + .55) / .95, 0., 1.);
   vec3 sky = mix(low, mid, smoothstep(.02, .46, t));
   sky = mix(sky, high, smoothstep(.42, .80, t));
   sky = mix(sky, zenith, smoothstep(.74, 1.05, t));
-  sky *= 1.35;                       // exposure: a sunset you can read text against
+  sky *= 1.02;                       // exposure
 
   // sun disc + hazy bloom
   vec2 sunPos = vec2(-.10 + .05 * sin(uTime * .03), sunY);
   float dSun = length((p - sunPos) * vec2(1., 1.12));
-  float disc = smoothstep(.030, .010, dSun);
-  float halo = exp(-dSun * 5.2) * .85 + exp(-dSun * 1.5) * .38;
-  sky += vec3(1.0, .72, .45) * halo * .55;
-  sky += vec3(1.9, 1.42, 1.05) * disc;
+  float disc = smoothstep(.026, .008, dSun);
+  float halo = exp(-dSun * 6.5) * .70 + exp(-dSun * 1.9) * .26;
+  sky += vec3(1.0, .68, .40) * halo * .46;
+  sky += vec3(1.85, 1.34, .95) * disc;
 
   // ── clouds ─────────────────────────────────────────────
   float lift = smoothstep(-.06, .62, p.y);
@@ -103,15 +103,15 @@ void main(){
 
     // lighting: near the sun = warm rim, away = cool shadowed underside
     float sunProx = exp(-distance(uv * vec2(1., 1.25), sunPos * vec2(1., 1.25)) * 2.1);
-    vec3 cloudShade = mix(vec3(.20, .155, .215), vec3(.42, .30, .36), sunProx);
-    vec3 cloudLit   = mix(vec3(.72, .50, .47), vec3(1.55, 1.08, .78), sunProx);
+    vec3 cloudShade = mix(vec3(.085, .075, .115), vec3(.30, .20, .26), sunProx);
+    vec3 cloudLit   = mix(vec3(.52, .34, .34), vec3(1.60, 1.06, .72), sunProx);
     light = sunProx;
     vec3 cloudCol = mix(cloudShade, cloudLit, smoothstep(.35, .95, density) * (.45 + .55 * sunProx));
     cloudCol += vec3(1.0, .72, .5) * core * sunProx * .55;
 
     // far cloud bank sits lower and fades into haze
     float fade = smoothstep(-.16, .30, p.y) * (1. - smoothstep(.55, .92, p.y) * .55);
-    sky = mix(sky, cloudCol, edge * fade * .95);
+    sky = mix(sky, cloudCol, edge * fade * .96);
     sky += vec3(1.0, .80, .60) * core * fade * .10;
   }
 
