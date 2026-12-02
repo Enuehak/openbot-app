@@ -56,16 +56,16 @@ void main(){
 
   float horizon = .02;
   float above = smoothstep(-.55, .55, p.y);
-  float sunY = -.06 + .012 * sin(uTime * .07);
+  float sunY = -.015 + .012 * sin(uTime * .07);
 
   // ── sky ────────────────────────────────────────────────
-  vec3 zenith  = vec3(.012, .015, .030);
-  vec3 high    = vec3(.055, .050, .095);
-  vec3 mid     = vec3(.30, .155, .205);
-  vec3 low     = vec3(.92, .50, .34);
+  vec3 zenith  = vec3(.010, .013, .028);
+  vec3 high    = vec3(.060, .045, .090);
+  vec3 mid     = vec3(.34, .150, .195);
+  vec3 low     = vec3(1.06, .55, .30);
   vec3 ground  = vec3(.16, .105, .12);
 
-  float t = clamp((p.y + .55) / .95, 0., 1.);
+  float t = clamp((p.y + .44) / .98, 0., 1.);
   vec3 sky = mix(low, mid, smoothstep(.02, .46, t));
   sky = mix(sky, high, smoothstep(.42, .80, t));
   sky = mix(sky, zenith, smoothstep(.74, 1.05, t));
@@ -75,8 +75,8 @@ void main(){
   vec2 sunPos = vec2(-.10 + .05 * sin(uTime * .03), sunY);
   float dSun = length((p - sunPos) * vec2(1., 1.12));
   float disc = smoothstep(.026, .008, dSun);
-  float halo = exp(-dSun * 6.5) * .70 + exp(-dSun * 1.9) * .26;
-  sky += vec3(1.0, .68, .40) * halo * .46;
+  float halo = exp(-dSun * 4.2) * .95 + exp(-dSun * 1.15) * .34;
+  sky += vec3(1.0, .58, .28) * halo * .62;
   sky += vec3(1.85, 1.34, .95) * disc;
 
   // ── clouds ─────────────────────────────────────────────
@@ -95,7 +95,7 @@ void main(){
       occ += smoothstep(.52, .86, d) * (1. - i / steps);
     }
     float rays = exp(-occ * 2.6);
-    sky += vec3(1.0, .70, .42) * rays * .28 * exp(-dSun * 1.6);
+    sky += vec3(1.0, .64, .34) * rays * .55 * exp(-dSun * 1.15);
 
     density = cloudField(uv, 4);
     float edge = smoothstep(.50, .80, density);
@@ -123,7 +123,7 @@ void main(){
   float haze = exp(-abs(p.y + .40) * 18.) * .35;
   sky += vec3(1.0, .66, .45) * haze;
 
-  vec3 ridgeCol = mix(vec3(.075, .055, .075), vec3(.16, .11, .13), smoothstep(-.75, -.30, p.y));
+  vec3 ridgeCol = mix(vec3(.045, .032, .045), vec3(.12, .075, .09), smoothstep(-.75, -.30, p.y));
   sky = mix(sky, ridgeCol, ridge * .92);
 
   // far treeline fringe
