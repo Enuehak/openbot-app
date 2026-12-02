@@ -46,12 +46,19 @@
 ## 5. 리소스·쿼터·무중단 (클러스터에 실제 적용)
 
 * 구 `openbot-connect` 가 `limits.memory 14Gi` 로 샌드박스 30Gi 중 절반을 잡고 있었다 → **4Gi / request 1Gi**.
-  (14Gi 는 `openbot-conn-2` 가 아니라 이쪽이었다. conn-2 는 오히려 3Gi 로 올려 영상 인코딩 여유를 줌.)
+  (14Gi 는 `openbot-conn-2` 가 아니라 이쪽이었다. conn-2 는 limits 4Gi / request 1Gi 로 올려 영상 인코딩 여유를 줌.)
 * 죽은 ReplicaSet 22개 삭제(쿼터 30/30 포화 → 새 배포가 전부 실패하던 원인) + `revisionHistoryLimit=2`.
 * replicas 1 에 `maxUnavailable 25%` 라 롤아웃 때 잠깐 503 이 났다 → **maxUnavailable 0 / maxSurge 1** +
   startup·readiness probe(`/api/health`, `/`). 2026-12-02 22:5x 두 차례 롤아웃 동안 사이트 200 유지 실측.
 * 영상 사용량 ConfigMap 권한: 파드 default SA 가 못 읽어 `/api/video/gpu/quota` 503·월 카운터 휘발 →
   전용 SA `openbot-api` + Role `openbot-video-counter`(`ops/video-counter-rbac.yaml`). 지금 주 2h/25h·월 4/10 정상.
+
+## 5-1. 회귀 기록 (같은 실수를 반복하지 않도록)
+
+* 2026-12-02 22:5x, 풀 폴백 리팩터링에서 카탈로그를 `list` 로 넘겨 `attempt()` 의 `dict.get()` 이
+  `AttributeError` → `POST /api/free/chat` 500. 같은 날 23:0x `dict` 로 고치고 회귀 테스트
+  (`tests/test_pool_fallback.py` — attempt 에 dict 가 들어오는지 assert) 추가, build 14 로 복구·실측.
+  **모델 풀이나 폴백 코드를 고친 뒤에는 `python3 tests/test_pool_fallback.py` 를 반드시 돌린다.**
 
 ## 6. 배포 방법
 
