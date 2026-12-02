@@ -90,7 +90,7 @@ document.querySelectorAll('.nav-item').forEach(btn => btn.addEventListener('clic
   if (v === 'diagnostics') { openDiag(); return; }
   setView(v);
 }));
-document.querySelectorAll('[data-view]').forEach(n => {
+document.querySelectorAll('[data-view]:not(#app)').forEach(n => {
   if (n.classList.contains('nav-item')) return;
   n.addEventListener('click', () => {
     const v = n.dataset.view;
