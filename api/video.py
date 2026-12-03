@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
 import re
 import shutil
@@ -33,14 +34,23 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from huggingface_hub import InferenceClient
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+import space_clips
 import video_master
 from free_router import GROQ_BASE, completion, groq_key
 
-CAP = 10
+# Monthly job budget. The paid Hugging Face provider was the only one that cost money;
+# the free Space and Kaggle workers do not, so the default ceiling is a safety valve
+# (200 films a month) rather than a wallet guard.
+CAP = int(os.getenv("VIDEO_MONTHLY_CAP", "200"))
+CLIP_ENGINE = os.getenv("VIDEO_CLIP_ENGINE", "auto").strip().lower()
 MODEL = "Wan-AI/Wan2.2-TI2V-5B"
 SEGMENT_FRAMES = 121          # 5.04 s at 24 fps — the provider maximum for this model
-SEGMENT_SECONDS = 5.04
-SEGMENT_PARALLEL = 3
+# Chained clips are 10 s each (the I2V Space's ceiling), so a 60 s film has six joins
+# instead of twelve. They continue each other frame-for-frame, so no cross-fade is used:
+# a dissolve between two shots that already match only softens the picture.
+SEGMENT_SECONDS = space_clips.CLIP_SECONDS
+SEGMENT_PARALLEL = 1
+XFADE = float(os.getenv("VIDEO_XFADE", "0"))
 KST = ZoneInfo("Asia/Seoul")
 COUNTER_NAME = "openbot-video-usage"
 COUNTER_KEY = "usage.json"
@@ -340,6 +350,7 @@ class VideoJob:
     github_until: float = 0.0
     hf_url: str = ""
     prompt_shots: list[str] = field(default_factory=list)
+    engine: str = ""
 
 
 usage_counter: ConfigMapCounter = ConfigMapCounter()
@@ -407,14 +418,20 @@ def progress(job: VideoJob, now: float | None = None) -> tuple[int, int, str]:
     if job.stage == "segments" and job.segments_total:
         frac = min(1.0, job.segments_done / job.segments_total)
         percent = start + (end - start) * frac
-        per = job.segment_seconds or 35.0
-        remaining = max(0, job.segments_total - job.segments_done) * per / SEGMENT_PARALLEL
+        # Chained clips are generated one after another (each needs the previous last
+        # frame), so the wall clock is simply the clips left × the measured per-clip time.
+        parallel = 1
+        per = job.segment_seconds or (55.0 if job.engine == "space" else 35.0)
+        remaining = max(0, job.segments_total - job.segments_done) * per / parallel
         return round(percent), round(remaining) + 25, label
     elapsed = now - job.stage_started
+    # Measured on the pod: a 4K60 pass costs about 6 s of encode per output second on
+    # four cores, 1440p about 3 s, 1080p about 1.6 s. Frames above 60 barely matter.
+    per_second = {2160: 6.0, 1440: 3.0, 1080: 1.6, 720: 0.9}.get(job.height, 1.6)
     expected = {
         "prompt": 12,
         "concat": 6,
-        "master": max(25, job.duration * (2.2 if job.height >= 2160 else 1.1) * (1.35 if job.fps >= 60 else 1.0)),
+        "master": max(20, job.duration * per_second),
         "github": GITHUB_WINDOW,
     }.get(job.stage, 30)
     frac = min(0.97, elapsed / expected) if expected else 0
@@ -435,7 +452,11 @@ async def prepare_prompt(prompt: str) -> str:
         "messages": [
             {
                 "role": "system",
-                "content": "Rewrite the user's idea as one detailed, cinematic English text-to-video prompt. Preserve the idea, use concrete visual details and camera language, and return only the prompt in at most 400 characters.",
+                "content": ("Rewrite the user's idea as one richly detailed, cinematic English text-to-video prompt. "
+                            "Keep the idea and a single subject in a single setting. Add concrete lighting (time of day, "
+                            "key and rim light), lens and framing (e.g. 35mm, shallow depth of field, slow dolly), "
+                            "surface texture, colour grade and film grain, and one continuous camera move. "
+                            "No on-screen text, no watermark. Return only the prompt, at most 420 characters."),
             },
             {"role": "user", "content": prompt},
         ],
@@ -448,13 +469,32 @@ async def prepare_prompt(prompt: str) -> str:
         response.raise_for_status()
         result = response.json()["choices"][0]["message"]["content"].strip()
         result = result.strip("`\"' \n")
-        return result[:400] or prompt
+        return result[:420] or prompt
     except Exception:  # noqa: BLE001
         return prompt
 
 
-async def plan_shots(prompt_en: str, count: int) -> list[str]:
-    """Split the idea into `count` consecutive shots so a long film keeps its subject."""
+def _fallback_beats(prompt_en: str, count: int) -> list[str]:
+    """Deterministic progression so a long film still moves forward without an LLM."""
+    steps = [
+        "the subject begins to move, camera slowly pushes in",
+        "the action continues at a steady pace, camera tracks alongside",
+        "a small detail draws attention, camera drifts closer",
+        "the subject reacts, camera holds a medium shot",
+        "the movement carries on toward the far side of the scene, camera follows",
+        "the action settles, camera eases back to a wide view",
+    ]
+    return ["%s. Beat %d of %d: %s." % (prompt_en, i + 1, count, steps[(i * len(steps)) // max(1, count) % len(steps)])
+            for i in range(count)]
+
+
+async def plan_beats(prompt_en: str, count: int) -> list[str]:
+    """Turn the idea into `count` beats of one continuous take, not `count` new shots.
+
+    This is what stops the same action from restarting every ten seconds: beat N only
+    says what happens next, and the picture itself is carried over by the chained
+    image-to-video call, not re-described.
+    """
     if count <= 1:
         return [prompt_en]
     key = groq_key()
@@ -465,10 +505,14 @@ async def plan_shots(prompt_en: str, count: int) -> list[str]:
                 {
                     "role": "system",
                     "content": (
-                        "Split the video idea into exactly %d consecutive shots of one continuous film. "
-                        "Keep the same subject, wardrobe, lighting and location; only the camera and the action move forward. "
-                        "Answer with a JSON array of %d English strings, each under 300 characters, and nothing else."
-                    ) % (count, count),
+                        "Write a shot list for ONE unbroken take of a %d-second film, split into %d beats "
+                        "of about 10 seconds each. The camera never cuts: every beat continues exactly where "
+                        "the previous one stopped, and the action must PROGRESS (begin → develop → react → "
+                        "finish). Never restart the action, never repeat a beat, never change subject, "
+                        "wardrobe, location or lighting. Each beat is one English sentence of what happens "
+                        "next plus the camera's slow movement, under 160 characters. "
+                        "Answer with a JSON array of %d strings and nothing else."
+                    ) % (count * 10, count, count),
                 },
                 {"role": "user", "content": prompt_en},
             ],
@@ -481,16 +525,13 @@ async def plan_shots(prompt_en: str, count: int) -> list[str]:
             response.raise_for_status()
             text = response.json()["choices"][0]["message"]["content"].strip()
             start, stop = text.find("["), text.rfind("]")
-            shots = json.loads(text[start:stop + 1]) if start >= 0 and stop > start else []
-            shots = [str(s).strip() for s in shots if str(s).strip()][:count]
-            if len(shots) == count:
-                return shots
+            beats = json.loads(text[start:stop + 1]) if start >= 0 and stop > start else []
+            beats = [str(s).strip() for s in beats if str(s).strip()][:count]
+            if len(beats) == count:
+                return beats
         except Exception:  # noqa: BLE001
             pass
-    cameras = ["wide establishing shot", "slow dolly in", "medium tracking shot", "low angle push in",
-               "over the shoulder", "orbiting camera", "close up", "high angle pull back"]
-    return ["%s. Shot %d/%d, %s, same subject and location, continuous action." % (
-        prompt_en, i + 1, count, cameras[i % len(cameras)]) for i in range(count)]
+    return _fallback_beats(prompt_en, count)
 
 
 # ─────────────────────────── generation ───────────────────────────
@@ -508,10 +549,44 @@ async def _generate(prompt: str) -> bytes:
     return await asyncio.wait_for(asyncio.to_thread(_generate_blocking, prompt), timeout=300)
 
 
+def segment_count(duration: int) -> int:
+    """How many chained clips the requested length needs (none overlapping)."""
+    step = max(1.0, SEGMENT_SECONDS - max(0.0, XFADE))
+    return max(1, math.ceil((duration - max(0.0, XFADE)) / step))
+
+
+def clip_engine() -> str:
+    """Which engine makes the 5 s clips: the free Space first, then paid HF inference.
+
+    `VIDEO_CLIP_ENGINE` pins one (`space` or `hf`); `auto` prefers the free Space so
+    the site keeps working when the pre-paid Hugging Face credits are gone.
+    """
+    if CLIP_ENGINE in ("space", "hf"):
+        return CLIP_ENGINE
+    return "space" if space_clips.configured() else "hf"
+
+
 async def generate_segments(job: VideoJob, folder: Path) -> list[Path]:
-    total = max(1, int(round(job.duration / SEGMENT_SECONDS)) if job.duration > 5 else 1)
+    total = segment_count(job.duration)
     job.segments_total = total
     job.segment_started = time.time()
+    job.engine = clip_engine()
+
+    if job.engine == "space":
+        shots = [job.prompt_shots[i] if i < len(job.prompt_shots) else job.prompt_en
+                 for i in range(total)]
+
+        def on_clip(done: int) -> None:
+            job.segments_done = done
+            job.segment_seconds = ((time.time() - job.segment_started) / max(1, done))
+
+        # Chained generation: clip N+1 starts on clip N's last frame.
+        parts, note = await space_clips.generate(shots, folder, float(job.duration), on_clip)
+        job.segments_done = max(job.segments_done, len(parts))
+        if note:
+            job.meta = note
+        return parts
+
     paths: list[Path] = [None] * total  # type: ignore[list-item]
     semaphore = asyncio.Semaphore(SEGMENT_PARALLEL)
     failures: list[int] = []
@@ -597,20 +672,26 @@ async def _run_job(job: VideoJob) -> None:
         job.started_at = time.time()
         _set_stage(job, "prompt")
         job.prompt_en = await prepare_prompt(job.prompt)
-        total = max(1, int(round(job.duration / SEGMENT_SECONDS)) if job.duration > 5 else 1)
-        job.prompt_shots = await plan_shots(job.prompt_en, total)
+        total = segment_count(job.duration)
+        job.prompt_shots = await plan_beats(job.prompt_en, total)
 
         _set_stage(job, "segments")
         parts = await generate_segments(job, folder)
 
         _set_stage(job, "concat")
-        joined = video_master.concat(parts, folder / "joined.mp4")
-        job.source_path = joined
+        if len(parts) == 1:
+            job.source_path = parts[0]
+        else:
+            job.source_path = await asyncio.to_thread(
+                video_master.concat, parts, folder / "joined.mp4")
 
         _set_stage(job, "master")
         final = WORK / ("%s.mp4" % job.id)
+        # Chained clips already match, so the master joins them, upscales, holds 60 fps
+        # and sharpens lightly — in one encode pass, with no dissolve and no warping
+        # motion interpolation (the Space already delivered 64 fps via RIFE).
         result = await asyncio.to_thread(
-            video_master.master, joined, final, job.height, job.fps, float(job.duration), job.interp)
+            video_master.master_chain, parts, final, job.height, job.fps, float(job.duration))
         job.path = result.path
         job.measured = result.meta
         job.size = final.stat().st_size
@@ -682,6 +763,7 @@ def view(job: VideoJob) -> dict[str, Any]:
         "resolution": "%dp%d" % (job.height, job.fps),
         "segments": job.segments_total,
         "segments_done": job.segments_done,
+        "engine": job.engine,
         "producer": job.producer,
         "github": job.github,
         "prompt_en": job.prompt_en,
@@ -714,6 +796,7 @@ async def quota():
     pending = [queue_payload(job) for job in jobs.values()
                if job.state == "done" and job.github == "queued" and job.github_until > now]
     return {"used": used, "cap": CAP, "configured": configured(),
+            "engine": clip_engine(),
             "durations": list(ALLOWED_SECONDS), "heights": list(HEIGHT_CHOICES), "fps": [24, 30, 60],
             "pending_masters": pending}
 
@@ -755,7 +838,7 @@ async def create_video(request: VideoRequest):
     _prune_jobs()
     job = VideoJob(uuid.uuid4().hex, request.prompt, prompt_en, plan["duration"], plan["height"],
                    plan["fps"], plan["interp"], used=used)
-    job.segments_total = max(1, int(round(job.duration / SEGMENT_SECONDS)) if job.duration > 5 else 1)
+    job.segments_total = segment_count(job.duration)
     jobs[job.id] = job
     if busy_now:
         job.state = "queued"
