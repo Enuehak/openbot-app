@@ -31,6 +31,16 @@ PREVIEW = os.getenv("PREVIEW_URL", "https://code-preview-enuehak-dev.apps.rm2.th
 REPO = "https://github.com/Enuehak/openbot-app"
 CTX_DIR = os.path.join(os.path.dirname(__file__), "context")
 TIMEOUT = float(os.getenv("JAKE_TIMEOUT", "150"))
+# 공용 무료 풀을 한 사이트 방문자가 말려 버리지 않도록 동시 호출 수를 제한한다.
+SLOTS = asyncio.Semaphore(int(os.getenv("JAKE_CONCURRENCY", "4")))
+
+
+async def _guard() -> bool:
+    try:
+        await asyncio.wait_for(SLOTS.acquire(), timeout=25)
+        return True
+    except asyncio.TimeoutError:
+        return False
 
 MODES = ("auto", "design", "code", "debug")
 
@@ -200,6 +210,8 @@ async def chat(payload: ChatIn):
         payload = payload.model_copy(update={"mode": mode})
 
     if not payload.stream:
+        if not await _guard():
+            raise HTTPException(429, "busy")
         try:
             async with httpx.AsyncClient(timeout=TIMEOUT) as client:
                 res = await client.post(ROUTER_URL + "/v1/chat/completions", json=_body(payload, False),
@@ -216,6 +228,8 @@ async def chat(payload: ChatIn):
                             "fallback": False}
         except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError):
             pass
+        finally:
+            SLOTS.release()
         alt = await _fallback(payload.messages)
         if alt:
             return alt
@@ -239,6 +253,9 @@ def _delta(chunk: dict) -> dict:
 async def _stream(payload: ChatIn, messages: list[Message]):
     started = time.monotonic()
     told = False
+    if not await _guard():
+        yield _event(error="busy")
+        return
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(TIMEOUT, connect=10)) as client:
             async with client.stream("POST", ROUTER_URL + "/v1/chat/completions",
@@ -282,6 +299,8 @@ async def _stream(payload: ChatIn, messages: list[Message]):
         yield _event(error="upstream" if told else "pool_unavailable",
                      detail=type(exc).__name__)
         return
+    finally:
+        SLOTS.release()
     # 스트림은 200 인데 토큰이 하나도 없던 경우 → 한 번 더(비스트림)
     alt = await _fallback(payload.messages)
     if alt:
