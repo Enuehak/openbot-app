@@ -303,8 +303,15 @@ function pickFallback() {
 /* ─────────────── chat ─────────────── */
 function mdLite(text) {
   let s = ESC(text);
-  s = s.replace(/```([a-zA-Z0-9+#-]*)\n?([\s\S]*?)```/g, (_, lang, code) =>
-    `<pre data-lang="${lang || 'code'}"><code>${code.replace(/^\n/, '')}</code></pre>`);
+  // 스트리밍 중에는 코드펜스가 아직 닫히지 않았다 — 닫아서 조각이 아니라 코드블록으로 그린다
+  if ((s.match(/```/g) || []).length % 2) s += '\n```';
+  // 코드블록은 먼저 떼어 두고 자리표시자로 바꾼다(빈 줄에서 문단 분리가 코드를 쪼개던 버그)
+  const blocks = [];
+  const HOLD = '\u0000B';
+  s = s.replace(/```([a-zA-Z0-9+#-]*)\n?([\s\S]*?)```/g, (_, lang, code) => {
+    blocks.push(`<pre data-lang="${lang || 'code'}"><code>${code.replace(/^\n/, '')}</code></pre>`);
+    return `${HOLD}${blocks.length - 1}\u0000`;
+  });
   s = s.replace(/`([^`\n]+)`/g, '<code>$1</code>');
   s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
   s = s.replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
@@ -313,7 +320,14 @@ function mdLite(text) {
     return `${br}<ul>${items}</ul>\n`;
   });
   s = s.replace(/^### (.+)$/gm, '<h3>$1</h3>').replace(/^## (.+)$/gm, '<h2>$1</h2>');
-  s = s.split(/\n{2,}/).map(p => /^<(ul|pre|h\d)/.test(p.trim()) ? p : `<p>${p.replace(/\n/g, '<br>')}</p>`).join('');
+  s = s.split(/\n{2,}/).map(p => {
+    const t = p.trim();
+    if (!t) return '';
+    if (/^<(ul|pre|h\d)/.test(t)) return p;
+    if (new RegExp(`^${HOLD}\\d+\\u0000$`).test(t)) return t;  // 코드블록만 있는 문단
+    return `<p>${p.replace(/\n/g, '<br>')}</p>`;
+  }).join('');
+  s = s.replace(/\u0000B(\d+)\u0000/g, (_, i) => blocks[Number(i)] || '');
   return s;
 }
 function scrollDown() { const t = $('timeline'); t.scrollTop = t.scrollHeight; }
@@ -631,7 +645,7 @@ async function jakeSend() {
         const line = part.split('\n').find(l => l.startsWith('data:'));
         if (!line) continue;
         let ev; try { ev = JSON.parse(line.slice(5).trim()); } catch { continue; }
-        if (ev.provider) provider = ev.provider;
+        if (ev.provider) { provider = ev.provider; $('jakeRoute').textContent = provider; }
         if (ev.fallback) toast('풀 라우터 대신 사이트 무료 풀로 답했습니다');
         if (ev.thinking) {
           thinking.text += ev.thinking;
