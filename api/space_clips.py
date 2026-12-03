@@ -66,8 +66,12 @@ def _token() -> str:
     return os.getenv("HF_TOKEN", "").strip()
 
 
-def _client(space: str, token: str | None):
-    """Gradio client that works with both the old (`hf_token`) and new (`token`) signature."""
+def _client(space: str, token):
+    """Gradio client that works with both the old (`hf_token`) and new (`token`) signature.
+
+    `token=False` asks for an anonymous call; passing `None` would silently reuse the
+    HF_TOKEN environment variable instead.
+    """
     from gradio_client import Client
 
     last: Exception | None = None
@@ -143,7 +147,10 @@ def i2v(image: Path, prompt: str, seconds: float, seed: int, dest: Path) -> Path
     job alive instead of failing the whole film.
     """
     last = ""
-    tokens: list[str | None] = [_token(), None] if _token() else [None]
+    # `None` is not anonymous: gradio_client falls back to the HF_TOKEN environment
+    # variable. Only `False` makes the call anonymous, which is what we need once the
+    # signed-in account's daily ZeroGPU allowance is spent.
+    tokens: list[str | bool] = [_token(), False] if _token() else [False]
     for attempt in range(6):
         space = I2V_SPACES[attempt % len(I2V_SPACES)]
         token = tokens[min(attempt // 2, len(tokens) - 1)]
@@ -259,16 +266,23 @@ async def generate(beats: list[str], folder: Path, want_seconds: float,
     except Exception as exc:  # noqa: BLE001
         notes.append("opening still skipped (%s)" % str(exc)[:60])
 
-    # 2. Without a still, the first clip itself has to be text-to-video.
-    if frame is None:
+    # 2. The opening clip: continue the still when there is one, otherwise start from text.
+    first: Path | None = None
+    if frame is not None:
+        try:
+            first = await asyncio.to_thread(i2v, frame, continuation_prompt(beats[0], True),
+                                            seconds, 1000, folder / "seg00.mp4")
+        except Exception as exc:  # noqa: BLE001
+            notes.append("opening i2v failed (%s)" % str(exc)[:80])
+    if first is None:
         try:
             first = await asyncio.to_thread(t2v, continuation_prompt(beats[0], True),
                                             seconds, 1000, folder / "seg00.mp4")
-            clips.append(first)
-            progress(1)
-            frame = await asyncio.to_thread(last_frame, first, folder / "frame001.jpg")
         except Exception as exc:  # noqa: BLE001
             raise RuntimeError("opening_clip_failed: %s" % str(exc)[:160]) from exc
+    clips.append(first)
+    progress(1)
+    frame = await asyncio.to_thread(last_frame, first, folder / "frame001.jpg")
 
     # 3. Every remaining clip continues from the frame the last one ended on.
     while len(clips) < total:
