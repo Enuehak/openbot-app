@@ -9,7 +9,7 @@
 <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" />
-<link rel="stylesheet" href="/styles.css?v=10" />
+<link rel="stylesheet" href="/styles.css?v=11" />
 </head>
 <body>
   <canvas id="bg" aria-hidden="true"></canvas>
@@ -47,6 +47,11 @@
         <button class="nav-item" data-view="video">
           <svg viewBox="0 0 24 24"><rect x="2.8" y="6.2" width="12.4" height="11.6" rx="3.2"/><path d="M15.2 11.2l5.2-3.1v7.8l-5.2-3.1z"/></svg>
           <span>동영상</span>
+          <em class="nav-tag">NEW</em>
+        </button>
+        <button class="nav-item" data-view="jake">
+          <svg viewBox="0 0 24 24"><path d="M8.9 7.6 4.6 12l4.3 4.4M15.1 7.6 19.4 12l-4.3 4.4"/><path d="M13.3 5.8l-2.6 12.4"/></svg>
+          <span>디자인·코딩 봇</span>
           <em class="nav-tag">NEW</em>
         </button>
         <button class="nav-item" data-view="study">
@@ -149,6 +154,11 @@
                 <span class="q-arrow" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M7 17 17 7M9 7h8v8"/></svg></span>
               </button>
             </div>
+            <div class="council-line" style="grid-column:1/-1;margin:18px auto 0;max-width:660px;padding:12px 18px;border-radius:14px;background:rgba(9,12,18,.62);border:1px solid rgba(255,255,255,.14);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);text-align:center;font-size:12.5px;line-height:1.75;color:rgba(255,255,255,.9);">
+              <span style="color:#7ee787;font-weight:700;">🟢 최고회의 11인 운영 중</span>
+              <span style="opacity:.9;"> — 텔레그램 방에서 말 걸면 발굴 · 검증 · 임시메일 · 메일 보고 · 사이트 반영까지 실행합니다</span><br>
+              <span style="opacity:.7;">무료 GPU·크레딧: Azure $200(30일) · Groq · Cloudflare Workers AI · Pollinations · E2B · Daytona&nbsp;&nbsp;|&nbsp;&nbsp;마지막 점검 2026-12-03 08:50 KST</span>
+            </div>
           </div>
         </div>
       </section>
@@ -207,6 +217,71 @@
                 <span>프롬프트를 적고 길이와 해상도를 고른 뒤 생성하세요.</span>
               </div>
             </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="view view-jake" id="view-jake">
+        <div class="jake-wrap">
+          <aside class="jake-rail" aria-label="봇 정보">
+            <div class="jake-id">
+              <span class="jake-ava" aria-hidden="true">
+                <svg viewBox="0 0 24 24"><path d="M8.9 7.6 4.6 12l4.3 4.4M15.1 7.6 19.4 12l-4.3 4.4"/><path d="M13.3 5.8l-2.6 12.4"/></svg>
+              </span>
+              <div class="jake-id-txt">
+                <b>@Geminiforjake_bot</b>
+                <span>디자인 · 코딩 전용</span>
+              </div>
+              <i class="jake-live" id="jakeLive" title="풀 연결 상태" aria-label="풀 연결 상태"></i>
+            </div>
+
+            <div class="jake-stat" id="jakeStat">
+              <div class="js-row"><span>무료 API 풀</span><b id="jakePool">확인 중…</b></div>
+              <div class="js-row"><span>방금 처리</span><b id="jakeRoute">–</b></div>
+              <div class="js-row"><span>프로젝트 문맥</span><b>탑재</b></div>
+            </div>
+
+            <div class="jake-modes" id="jakeModes" role="group" aria-label="응답 모드">
+              <button type="button" class="jchip is-on" data-mode="auto">자동</button>
+              <button type="button" class="jchip" data-mode="design">디자인</button>
+              <button type="button" class="jchip" data-mode="code">코딩</button>
+              <button type="button" class="jchip" data-mode="debug">디버깅</button>
+            </div>
+
+            <div class="jake-tools">
+              <a class="jlink" id="jakeCode" href="https://code-server-enuehak-dev.apps.rm2.thpm.p1.openshiftapps.com" target="_blank" rel="noopener">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6.5h16v11H4z"/><path d="M9.6 10.4 7.4 12l2.2 1.6M14.4 10.4 16.6 12l-2.2 1.6"/></svg>
+                <span>code-server<b>코드 편집·실행</b></span>
+              </a>
+              <a class="jlink" id="jakePrev" href="https://code-preview-enuehak-dev.apps.rm2.thpm.p1.openshiftapps.com" target="_blank" rel="noopener">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.8 12S6.4 6.6 12 6.6 21.2 12 21.2 12 17.6 17.4 12 17.4 2.8 12 2.8 12z"/><circle cx="12" cy="12" r="2.6"/></svg>
+                <span>프리뷰<b>바꾼 화면 확인</b></span>
+              </a>
+              <a class="jlink" href="https://github.com/Enuehak/openbot-app" target="_blank" rel="noopener">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 19.4c-3.6 1-3.6-1.8-5-2.2M15 20v-2.7c0-.8.1-1.2-.4-1.7 2.7-.3 4.4-1.4 4.4-5a3.9 3.9 0 00-1-2.7 3.6 3.6 0 00-.1-2.7s-.9-.3-2.9 1a9.6 9.6 0 00-5 0C7.9 4.8 7 5.1 7 5.1a3.6 3.6 0 00-.1 2.7 3.9 3.9 0 00-1 2.7c0 3.6 1.7 4.7 4.4 5-.4.4-.4.9-.4 1.6V20"/></svg>
+                <span>GitHub<b>openbot-app</b></span>
+              </a>
+            </div>
+
+            <p class="jake-note">무료 API 풀을 거쳐 답합니다. 키는 서버에서만 쓰이고, 이 창구는 코드를 실행·배포하지 않습니다.</p>
+          </aside>
+
+          <div class="jake-chat">
+            <div class="jake-log" id="jakeLog" aria-live="polite"></div>
+            <form class="jake-composer" id="jakeForm" autocomplete="off">
+              <div class="jake-box">
+                <textarea id="jakeInput" rows="1" placeholder="디자인·코드 작업을 지시하세요 — 예: 홈 히어로 여백 줄이고 버튼 대비 올려줘" enterkeyhint="send" aria-label="디자인·코딩 봇에게 보낼 메시지"></textarea>
+                <div class="jake-bar">
+                  <span class="jake-hint" id="jakeHint">무료 풀 자동 라우팅 · ⇧Enter 줄바꿈</span>
+                  <button type="button" class="jicon" id="jakeReset" title="대화 지우기" aria-label="대화 지우기">
+                    <svg viewBox="0 0 24 24"><path d="M5 7h14M9.5 7V5.2h5V7M7.4 7l.8 12h7.6l.8-12"/></svg>
+                  </button>
+                  <button type="submit" class="send" id="jakeSend" aria-label="보내기">
+                    <svg viewBox="0 0 24 24"><path d="M12 18.6V5.4M6.4 11l5.6-5.6 5.6 5.6"/></svg>
+                  </button>
+                </div>
+              </div>
+            </form>
           </div>
         </div>
       </section>
@@ -330,6 +405,6 @@
   </div>
 
   <div class="toast" id="toast" hidden></div>
-  <script type="module" src="/app.js?v=10"></script>
+  <script type="module" src="/app.js?v=11"></script>
 </body>
 </html>

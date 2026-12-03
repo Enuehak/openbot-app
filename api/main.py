@@ -9,10 +9,12 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
 
 import diagnostics
+import jake
 import self_heal
 from campaigns import router as campaigns_router
 from diagnostics import router as diagnostics_router
 from free_router import router
+from jake import router as jake_router
 from server_info import router as server_router
 from video import router as video_router
 from video_queue import router as video_gpu_router
@@ -26,6 +28,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 app.include_router(router)
+app.include_router(jake_router)
 app.include_router(server_router)
 app.include_router(video_gpu_router)
 app.include_router(video_router)

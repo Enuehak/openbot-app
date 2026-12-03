@@ -19,13 +19,16 @@ Related repositories:
 
 - Frontend Deployment `openbot-web2` (nginx).
 - Backend Deployment `openbot-conn-2` (BuildConfig from this repo, Dockerfile `api/Dockerfile`).
+- 디자인·코딩 봇 `@Geminiforjake_bot` 웹 창구: `POST /api/jake/chat` → 클러스터 내부 `http://pool-router:8080`
+  (OpenAI 호환 무료 API 풀, 텔레그램 봇과 같은 풀). 라우터 키는 Secret `pool-router-auth` 의 `ROUTER_KEY` 로만
+  주입되며(`ops/apply-runtime-patches.sh` 4번), 프런트엔드 JS·저장소에 값이 없다. 모델 문맥은 `api/context/`.
 - PVC `salt-data` mounted at `/data`; runtime config in Secret `salt-env`.
 - Deploy only when explicitly asked: `oc start-build openbot-conn-2` → `oc rollout status deploy/openbot-conn-2`.
 - Never redeploy, restart, or delete live pods on your own initiative.
 
 ## Product surface
 
-Home chat, video generation (5–60 s with ETA), a middle-school final-exam study app, campaign (체험단) automation, library, and pool/diagnostics status.
+Home chat, video generation (5–60 s with ETA), a middle-school final-exam study app, campaign (체험단) automation, library, and pool/diagnostics status, plus a dedicated design·coding bot chat (`/api/jake/chat`, sidebar 「디자인·코딩 봇」, separate history in `web/app.js`).
 Design standard: **Manus 70% + Poe 25–30%** — dark glass cards, WebGL shader background, iPhone 393×852 first, no AI-generated look.
 
 ## Rules

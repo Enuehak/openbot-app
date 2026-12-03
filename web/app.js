@@ -65,7 +65,7 @@ async function ping() {
 }
 
 /* ─────────────── views ─────────────── */
-const TITLES = {home: '새 작업', chat: '대화', video: '동영상', study: '기말정복 AI', campaigns: '체험단', library: '라이브러리', diagnostics: '풀 상태 점검'};
+const TITLES = {home: '새 작업', chat: '대화', jake: '디자인·코딩 봇', video: '동영상', study: '기말정복 AI', campaigns: '체험단', library: '라이브러리', diagnostics: '풀 상태 점검'};
 
 function setView(v, opts = {}) {
   S.view = v;
@@ -78,6 +78,7 @@ function setView(v, opts = {}) {
     if (!f.src || f.src === 'about:blank') f.src = 'https://jakeha2024-jung2-final-study.static.hf.space/';
   }
   if (v === 'library') renderLibrary();
+  if (v === 'jake') jakeEnter();
   if (v === 'video') { syncChips(); loadQuota(); setTimeout(() => $('videoPrompt').focus(), 120); }
   if (v === 'diagnostics') openDiag();
   if (opts.closeSide !== false) closeSidebar();
@@ -459,6 +460,257 @@ function setBusy(v) {
   $('videoGo').disabled = v;
 }
 
+/* ─────────────── 디자인·코딩 봇 (@Geminiforjake_bot) ─────────────── */
+const JKEY = 'ob.jake';
+const JK = {mode: 'auto', messages: [], busy: false, ready: false, checkedAt: 0};
+const JMODES = {auto: '자동', design: '디자인', code: '코딩', debug: '디버깅'};
+const JSTART = [
+  {t: 'openbot.ink 디자인 개선', d: '홈·사이드바를 더 정교하게', q: 'openbot.ink 홈 화면을 더 정교하게 다듬고 싶어. 지금 구조(히어로 + 2×2 퀵카드 + 다크 글래스)를 유지하면서 여백 리듬과 타이포 위계를 개선하는 CSS diff를 줘.'},
+  {t: '버그 원인 찾기', d: '증상 → 가설 → 수정', q: '방금 겪은 버그의 원인을 찾는 순서를 짜줘. 먼저 무엇을 확인하면 제일 싸게 판별할 수 있는지 알려줘.'},
+  {t: '컴포넌트 만들기', d: '복붙 가능한 HTML+CSS', q: 'openbot.ink 톤(다크 글래스 · Pretendard · 라운드 22px)에 맞는 채팅 카드 컴포넌트를 HTML+CSS로 만들어줘. 모바일 393px에서도 안 깨져야 해.'},
+  {t: '배포 체크리스트', d: '빌드·롤아웃·검증', q: 'openbot.ink 프런트(openbot-web2)를 수정했을 때 배포 전 확인해야 할 체크리스트를 순서대로 만들어줘.'},
+];
+
+function jakeLoad() {
+  if (JK.ready) return;
+  JK.ready = true;
+  try {
+    const raw = JSON.parse(localStorage.getItem(JKEY) || 'null');
+    if (raw && Array.isArray(raw.messages)) JK.messages = raw.messages.slice(-60);
+    if (raw && JMODES[raw.mode]) jakeMode(raw.mode, true);
+  } catch { /* 저장이 깨졌으면 새 대화로 */ }
+}
+function jakeSave() {
+  try { localStorage.setItem(JKEY, JSON.stringify({at: Date.now(), mode: JK.mode, messages: JK.messages.slice(-60)})); } catch { /* private mode */ }
+}
+function jakeGrow() {
+  const b = $('jakeInput');
+  b.style.height = 'auto';
+  b.style.height = Math.min(b.scrollHeight, window.innerHeight * .3) + 'px';
+}
+function jakeScroll() { const l = $('jakeLog'); l.scrollTop = l.scrollHeight; }
+function jakeThread() {
+  const log = $('jakeLog');
+  let t = log.querySelector('.jthread');
+  if (!t) { log.innerHTML = ''; t = el('div', 'jthread'); log.appendChild(t); }
+  return t;
+}
+function decorateCode(root) {
+  root.querySelectorAll('pre').forEach(pre => {
+    if (pre.querySelector('.code-copy')) return;
+    const b = el('button', 'code-copy', '복사');
+    b.type = 'button';
+    b.addEventListener('click', e => {
+      e.preventDefault();
+      navigator.clipboard?.writeText(pre.querySelector('code')?.textContent || pre.textContent);
+      toast('코드를 복사했습니다');
+    });
+    pre.appendChild(b);
+  });
+}
+function jakeBubble(role, text, opts = {}) {
+  const wrap = el('div', 'msg ' + (role === 'user' ? 'user' : 'ai'));
+  if (opts.thinking) {
+    const th = el('div', 'think');
+    th.innerHTML = `<button class="think-btn" type="button"><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>사고 과정</button>
+      <div class="think-body"><div><p></p></div></div>`;
+    th.querySelector('p').textContent = opts.thinking;
+    th.querySelector('.think-btn').addEventListener('click', () => th.classList.toggle('open'));
+    wrap.appendChild(th);
+  }
+  const bubble = el('div', 'bubble');
+  if (role === 'user') bubble.innerHTML = ESC(text).replace(/\n/g, '<br>');
+  else { bubble.innerHTML = mdLite(text); decorateCode(bubble); }
+  wrap.appendChild(bubble);
+  if (role === 'ai') {
+    const acts = el('div', 'msg-actions');
+    const copy = el('button', 'mini-btn', '복사');
+    copy.type = 'button';
+    copy.addEventListener('click', () => { navigator.clipboard?.writeText(text); toast('복사했습니다'); });
+    acts.appendChild(copy);
+    if (opts.provider) acts.appendChild(el('span', 'jake-meta', `<i></i>${ESC(opts.provider)}`));
+    wrap.appendChild(acts);
+  }
+  return wrap;
+}
+function jakeEmpty() {
+  const box = el('div', 'jake-empty');
+  box.innerHTML = `<div class="je-eyebrow"><span class="eyebrow-dot"></span>DESIGN · CODE BOT</div>
+    <h2>디자인·코드 작업을 맡기세요</h2>
+    <p>openbot.ink 디자인 시스템과 프로젝트 현황을 이미 알고 있습니다. 코드·CSS·diff로 바로 답합니다.</p>
+    <div class="jake-starters"></div>`;
+  const grid = box.querySelector('.jake-starters');
+  JSTART.forEach(s => {
+    const b = el('button', 'jake-starter', `<b>${ESC(s.t)}</b><span>${ESC(s.d)}</span>`);
+    b.type = 'button';
+    b.addEventListener('click', () => { $('jakeInput').value = s.q; jakeGrow(); $('jakeInput').focus(); });
+    grid.appendChild(b);
+  });
+  return box;
+}
+function jakeRender() {
+  const log = $('jakeLog');
+  log.innerHTML = '';
+  if (!JK.messages.length) { log.appendChild(jakeEmpty()); return; }
+  const t = el('div', 'jthread');
+  JK.messages.forEach(m => t.appendChild(jakeBubble(m.role === 'user' ? 'user' : 'ai', m.content, {thinking: m.thinking, provider: m.provider})));
+  log.appendChild(t);
+  jakeScroll();
+}
+function jakeMode(mode, silent) {
+  if (!JMODES[mode]) return;
+  JK.mode = mode;
+  document.querySelectorAll('#jakeModes .jchip').forEach(c => c.classList.toggle('is-on', c.dataset.mode === mode));
+  if (!silent) { $('jakeHint').textContent = `${JMODES[mode]} 모드 · 무료 풀 자동 라우팅`; jakeSave(); }
+}
+async function jakeStatus(force) {
+  if (!force && Date.now() - JK.checkedAt < 30000) return;
+  JK.checkedAt = Date.now();
+  const live = $('jakeLive');
+  try {
+    const r = await fetch('/api/jake/status', {cache: 'no-store'});
+    if (!r.ok) throw new Error(r.status);
+    const d = await r.json();
+    const p = d.pool || {};
+    $('jakePool').textContent = p.reachable ? `${p.alive}/${p.total} 연결` : '연결 안 됨';
+    live.classList.toggle('is-ok', !!p.reachable);
+    live.classList.toggle('is-bad', !p.reachable);
+    live.title = p.reachable ? `무료 API 풀 ${p.alive}곳 사용 가능` : '무료 API 풀에 연결하지 못했습니다';
+    if (d.links?.code_server) $('jakeCode').href = d.links.code_server;
+    if (d.links?.preview) $('jakePrev').href = d.links.preview;
+  } catch {
+    $('jakePool').textContent = '확인 불가';
+    live.classList.remove('is-ok'); live.classList.add('is-bad');
+  }
+}
+function jakeEnter() {
+  jakeLoad();
+  if (!$('jakeLog').childElementCount) jakeRender();
+  jakeStatus(false);
+  setTimeout(() => { if (window.innerWidth > 980) $('jakeInput').focus(); }, 120);
+}
+async function jakeSend() {
+  const box = $('jakeInput');
+  const text = box.value.trim();
+  if (!text || JK.busy) return;
+  box.value = ''; jakeGrow();
+  JK.messages.push({role: 'user', content: text});
+  const t = jakeThread();
+  t.appendChild(jakeBubble('user', text));
+  const ai = el('div', 'msg ai');
+  const bubble = el('div', 'bubble', '<span class="typing"><i></i><i></i><i></i></span>');
+  ai.appendChild(bubble);
+  t.appendChild(ai);
+  jakeScroll();
+  JK.busy = true;
+  $('jakeSend').disabled = true;
+  $('jakeInput').disabled = true;
+
+  const thinking = {text: '', node: null};
+  let answer = '', provider = '', failed = '';
+  try {
+    const res = await fetch('/api/jake/chat', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({messages: JK.messages.slice(-24).map(m => ({role: m.role, content: m.content})), mode: JK.mode, stream: true}),
+    });
+    if (!res.ok || !res.body) {
+      const d = await res.json().catch(() => ({}));
+      throw new Error(d.detail || String(res.status));
+    }
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    while (true) {
+      const {value, done} = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, {stream: true});
+      const parts = buf.split('\n\n');
+      buf = parts.pop();
+      for (const part of parts) {
+        const line = part.split('\n').find(l => l.startsWith('data:'));
+        if (!line) continue;
+        let ev; try { ev = JSON.parse(line.slice(5).trim()); } catch { continue; }
+        if (ev.provider) provider = ev.provider;
+        if (ev.fallback) toast('풀 라우터 대신 사이트 무료 풀로 답했습니다');
+        if (ev.thinking) {
+          thinking.text += ev.thinking;
+          if (!thinking.node) {
+            thinking.node = el('div', 'think');
+            thinking.node.innerHTML = `<button class="think-btn" type="button"><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg><span>생각하는 중…</span></button>
+              <div class="think-body"><div><p></p></div></div>`;
+            thinking.node.querySelector('.think-btn').addEventListener('click', () => thinking.node.classList.toggle('open'));
+            ai.insertBefore(thinking.node, bubble);
+          }
+          thinking.node.querySelector('.think-body p').textContent = thinking.text;
+        }
+        if (ev.text) {
+          answer += ev.text;
+          bubble.innerHTML = mdLite(answer);
+          decorateCode(bubble);
+          jakeScroll();
+        }
+        if (ev.error) throw new Error(ev.error);
+      }
+    }
+    if (!answer) throw new Error('empty_reply');
+    if (thinking.node) {
+      thinking.node.querySelector('.think-btn span').textContent = '사고 과정';
+      thinking.node.classList.remove('open');
+    }
+    bubble.innerHTML = mdLite(answer);
+    decorateCode(bubble);
+    const acts = el('div', 'msg-actions');
+    const copy = el('button', 'mini-btn', '복사');
+    copy.type = 'button';
+    copy.addEventListener('click', () => { navigator.clipboard?.writeText(answer); toast('복사했습니다'); });
+    acts.appendChild(copy);
+    if (provider) acts.appendChild(el('span', 'jake-meta', `<i></i>${ESC(provider)}`));
+    ai.appendChild(acts);
+    if (provider) $('jakeRoute').textContent = provider;
+    JK.messages.push({role: 'assistant', content: answer, thinking: thinking.text || undefined, provider: provider || undefined});
+    jakeSave();
+  } catch (err) {
+    const msg = String(err.message || err);
+    const map = {
+      pool_unavailable: '무료 API 풀이 지금 모두 응답하지 않습니다. 잠시 뒤 다시 보내 주세요.',
+      upstream: '모델 응답이 중간에 끊겼습니다. 다시 보내 주세요.',
+      empty_reply: '모델이 빈 응답을 보냈습니다. 다시 시도해 주세요.',
+      timeout: '응답이 오래 걸려 끊겼습니다. 다시 보내 주세요.',
+      busy: '지금 요청이 몰리고 있습니다. 잠시 뒤 다시 보내 주세요.',
+    };
+    failed = msg;
+    bubble.innerHTML = mdLite(map[msg] || '응답을 받지 못했습니다. 잠시 뒤 다시 시도해 주세요.');
+    bubble.classList.add('jake-err');
+    if (JK.messages.length && JK.messages[JK.messages.length - 1].role === 'user') JK.messages.pop();
+  } finally {
+    JK.busy = false;
+    $('jakeSend').disabled = false;
+    $('jakeInput').disabled = false;
+    $('jakeInput').focus();
+    jakeScroll();
+    if (failed) jakeStatus(true);
+  }
+}
+jakeLoad();
+$('jakeForm').addEventListener('submit', e => { e.preventDefault(); jakeSend(); });
+$('jakeSend').addEventListener('click', e => { e.preventDefault(); jakeSend(); });
+$('jakeInput').addEventListener('input', jakeGrow);
+$('jakeInput').addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); jakeSend(); }
+});
+$('jakeModes').addEventListener('click', e => {
+  const b = e.target.closest('.jchip');
+  if (b) jakeMode(b.dataset.mode);
+});
+$('jakeReset').addEventListener('click', () => {
+  JK.messages = [];
+  jakeSave();
+  jakeRender();
+  toast('이 봇의 대화를 지웠습니다');
+  $('jakeInput').focus();
+});
+
 /* ─────────────── video pipeline ─────────────── */
 function looksLikeCampaign(t) { return /(체험단|리뷰노트|클라우드리뷰|모단)/.test(t) && /(찾|신청|스캔|모아|골라)/.test(t); }
 
@@ -768,5 +1020,5 @@ function toast(msg) {
   toastTimer = setTimeout(() => { t.hidden = true; }, 2600);
 }
 
-window.__openbot = {setView, openDiag, runDiag, addBubble, S};
+window.__openbot = {setView, openDiag, runDiag, addBubble, S, JK, jakeSend, jakeStatus, jakeRender};
 if (location.hash === '#status') setTimeout(openDiag, 400);

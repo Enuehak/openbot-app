@@ -22,3 +22,8 @@ oc -n "$NS" patch deploy/openbot-web2 --type=strategic -p \
 
 # 쿼터가 찬 상태에서 죽은 ReplicaSet 정리 (0/0)
 oc -n "$NS" get rs --no-headers | awk '$2=="0"&&$3=="0"{print $1}' | xargs -r oc -n "$NS" delete rs --wait=false
+
+# 4) 디자인·코딩 봇(/api/jake/chat): 클러스터 내부 무료 API 풀 라우터(pool-router)로 연결.
+#    라우터 키는 Secret pool-router-auth 에서만 주입한다(프런트엔드·저장소에 값 없음).
+oc -n "$NS" set env deploy/openbot-conn-2 --from=secret/pool-router-auth \
+  ROUTER_URL=http://pool-router:8080 >/dev/null
