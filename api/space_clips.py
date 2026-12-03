@@ -96,6 +96,13 @@ def _is_quota_error(exc: Exception) -> bool:
     return "ZeroGPU quota" in text or "quota" in text.lower() and "exceeded" in text.lower()
 
 
+# Shown to the user instead of a Gradio stack trace. The free GPU allowance is 40 min a
+# day for the signed-in PRO account and a few minutes per IP anonymously; when both are
+# gone no clip can be made until it resets, and saying so is more useful than "i2v_failed".
+QUOTA_MESSAGE = ("무료 GPU(ZeroGPU) 하루 한도를 다 썼습니다. 한국시간 약 07:30에 다시 열립니다. "
+                 "HF 유료 크레딧을 충전하면 바로 생성됩니다.")
+
+
 def _save(source: str, dest: Path) -> Path:
     src = Path(source)
     if not src.is_file() or src.stat().st_size < 20000:
@@ -161,6 +168,8 @@ def i2v(image: Path, prompt: str, seconds: float, seed: int, dest: Path) -> Path
             if _is_quota_error(exc) and token:
                 continue  # same space, anonymous next
             time.sleep(3 + attempt * 3)
+    if "quota" in last.lower():
+        raise RuntimeError(QUOTA_MESSAGE)
     raise RuntimeError("i2v_failed: " + last)
 
 
@@ -193,6 +202,8 @@ def t2v(prompt: str, seconds: float, seed: int, dest: Path) -> Path:
         except Exception as exc:  # noqa: BLE001
             last = str(exc)[:180] or type(exc).__name__
             time.sleep(3 + attempt * 4)
+    if "quota" in last.lower():
+        raise RuntimeError(QUOTA_MESSAGE)
     raise RuntimeError("t2v_failed: " + last)
 
 
@@ -281,6 +292,8 @@ async def generate(beats: list[str], folder: Path, want_seconds: float,
             first = await asyncio.to_thread(t2v, continuation_prompt(beats[0], True),
                                             seconds, 1000, folder / "seg00.mp4")
         except Exception as exc:  # noqa: BLE001
+            if "ZeroGPU" in str(exc) or "무료 GPU" in str(exc):
+                raise
             raise RuntimeError("opening_clip_failed: i2v=%s / t2v=%s"
                                % ("; ".join(notes)[-80:], str(exc)[:120])) from exc
     clips.append(first)
