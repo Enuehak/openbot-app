@@ -165,6 +165,8 @@ def i2v(image: Path, prompt: str, seconds: float, seed: int, dest: Path) -> Path
 
 
 def _t2v_once(space: str, prompt: str, seconds: float, seed: int, dest: Path) -> Path:
+    # This Space's duration slider stops at 5 s; a longer value is rejected outright.
+    seconds = max(1.5, min(5.0, float(seconds)))
     client = _client(space, _token())
     result = client.predict(
         prompt=prompt,
@@ -279,7 +281,8 @@ async def generate(beats: list[str], folder: Path, want_seconds: float,
             first = await asyncio.to_thread(t2v, continuation_prompt(beats[0], True),
                                             seconds, 1000, folder / "seg00.mp4")
         except Exception as exc:  # noqa: BLE001
-            raise RuntimeError("opening_clip_failed: %s" % str(exc)[:160]) from exc
+            raise RuntimeError("opening_clip_failed: i2v=%s / t2v=%s"
+                               % ("; ".join(notes)[-80:], str(exc)[:120])) from exc
     clips.append(first)
     progress(1)
     frame = await asyncio.to_thread(last_frame, first, folder / "frame001.jpg")
