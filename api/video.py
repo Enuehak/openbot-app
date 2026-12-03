@@ -690,8 +690,26 @@ async def _run_job(job: VideoJob) -> None:
         # Chained clips already match, so the master joins them, upscales, holds 60 fps
         # and sharpens lightly — in one encode pass, with no dissolve and no warping
         # motion interpolation (the Space already delivered 64 fps via RIFE).
+        # If a clip could not be made (free GPU quota), the film stops where the footage
+        # stops: holding 10 s of one frozen frame is exactly the "stuck picture" bug.
+        available = 0.0
+        for part in parts:
+            try:
+                available += float(video_master.probe(part).get("duration") or 0)
+            except Exception:  # noqa: BLE001
+                continue
+        real = min(float(job.duration), available) if available > 0 else float(job.duration)
+        short = real < job.duration - 0.5
+        if short:
+            real = max(1.0, real)
         result = await asyncio.to_thread(
-            video_master.master_chain, parts, final, job.height, job.fps, float(job.duration))
+            video_master.master_chain, parts, final, job.height, job.fps, real)
+        if short:
+            kept = int(round(real))
+            note = ("%d초만 생성되어 %d초로 마무리했습니다 (무료 GPU 쿼터/생성 실패)"
+                    % (kept, kept))
+            job.meta = (job.meta + " · " + note) if job.meta else note
+            job.duration = kept
         job.path = result.path
         job.measured = result.meta
         job.size = final.stat().st_size

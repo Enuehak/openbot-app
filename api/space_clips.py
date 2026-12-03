@@ -37,9 +37,9 @@ I2V_SPACES = [s.strip() for s in os.getenv(
 T2V_SPACES = [s.strip() for s in os.getenv(
     "VIDEO_SPACES", "Upsampler/wan-2-2-14b-text-to-video").split(",") if s.strip()]
 CLIP_SECONDS = float(os.getenv("VIDEO_CLIP_SECONDS", "10.0"))
-# Wan Lightning is a 4-step distillate and its steps slider stops at 12; asking for more
-# silently degrades instead of helping, so the value is clamped.
-STEPS = max(1, min(12, int(os.getenv("VIDEO_SPACE_STEPS", "4"))))
+# Wan Lightning is a 4-step distillate and its steps slider stops at 10 (measured on the
+# Space); asking for more is rejected or silently degraded, so the value is clamped.
+STEPS = max(1, min(10, int(os.getenv("VIDEO_SPACE_STEPS", "4"))))
 # 16 fps native × RIFE ×4 inside the Space → 64 fps back here, so the 60 fps master
 # is a real resample instead of a 16 fps slideshow held for four frames.
 FPS_MULTIPLIER = int(os.getenv("VIDEO_SPACE_FPS_MULT", "64"))
