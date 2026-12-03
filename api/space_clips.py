@@ -99,8 +99,8 @@ def _is_quota_error(exc: Exception) -> bool:
 # Shown to the user instead of a Gradio stack trace. The free GPU allowance is 40 min a
 # day for the signed-in PRO account and a few minutes per IP anonymously; when both are
 # gone no clip can be made until it resets, and saying so is more useful than "i2v_failed".
-QUOTA_MESSAGE = ("무료 GPU(ZeroGPU) 하루 한도를 다 썼습니다. 한국시간 약 07:30에 다시 열립니다. "
-                 "HF 유료 크레딧을 충전하면 바로 생성됩니다.")
+QUOTA_MESSAGE = ("무료 GPU(ZeroGPU) 하루 한도를 다 썼습니다. 한도는 UTC 0시(한국시간 오전 9시)에 "
+                 "다시 채워지고, HF 유료 크레딧을 충전하면 바로 생성됩니다.")
 
 
 def _save(source: str, dest: Path) -> Path:
